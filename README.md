@@ -1,5 +1,13 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Daily Task API
+
+The Daily Task Tracker uses authenticated Next.js Route Handlers at
+`/api/admin/daily-tasks`. They deploy with the app on Vercel, so users keep one
+app link and their existing Supabase ID/password login. The API verifies the
+active admin role on every request and uses the signed-in user's Supabase
+session; it does not require a separate API host or service-role key.
+
 ## Supabase authentication and roles
 
 The app uses Supabase Auth email/password accounts with database-enforced roles:
