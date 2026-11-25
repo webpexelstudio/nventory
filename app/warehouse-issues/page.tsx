@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
+import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -292,11 +293,7 @@ export default function WarehousePortalPage() {
   const [balPartyId, setBalPartyId] = useState("");
   const [balProductId, setBalProductId] = useState("");
 
-  useEffect(() => {
-    fetchWarehouseAndMasterData();
-  }, []);
-
-  const fetchWarehouseAndMasterData = async () => {
+  const fetchWarehouseAndMasterData = useCallback(async () => {
     setLoading(true);
     setWarehouseDataError(null);
     try {
@@ -362,7 +359,12 @@ export default function WarehousePortalPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(fetchWarehouseAndMasterData);
+    return subscribeToProductChanges(() => void fetchWarehouseAndMasterData());
+  }, [fetchWarehouseAndMasterData]);
 
   const filteredProductsForSelect = productsList.filter((p) => p.party_id === selectedPartyId);
   const filteredProductsForOutForm = productsList.filter((p) => p.party_id === outPartyIdInput);

@@ -69,6 +69,7 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
   const [isAddingTripDetail, setIsAddingTripDetail] = useState(false);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [activeTab, setActiveTab] = useState<"pending" | "paid">("pending");
+  const [selectedRentIds, setSelectedRentIds] = useState<string[]>([]);
   const [filterDriver, setFilterDriver] = useState("");
   const [filterStartDate, setFilterStartDate] = useState("");
   const [filterEndDate, setFilterEndDate] = useState("");
@@ -349,8 +350,19 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
     }
   };
 
-  const handlePay = async (rentId: string) => {
-    if (!confirm("Mark this transportation rent as paid?")) return;
+  const handlePayRents = async (rentIds: string[]) => {
+    const selectedRents = pendingRents.filter((rent) => rentIds.includes(rent.id));
+    if (selectedRents.length === 0) {
+      setError("Select at least one pending rent to pay.");
+      return;
+    }
+
+    const total = selectedRents.reduce((sum, rent) => sum + Number(rent.amount), 0);
+    const confirmation =
+      selectedRents.length === 1
+        ? "Mark this transportation rent as paid?"
+        : `Mark ${selectedRents.length} transportation rents as paid? Total: ${formatAmount(total)}`;
+    if (!confirm(confirmation)) return;
 
     setLoading(true);
     setError(null);
@@ -358,18 +370,22 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
       const { data, error: updateError } = await supabase
         .from("transportation_rents")
         .update({ payment_status: "paid", paid_at: new Date().toISOString() })
-        .eq("id", rentId)
+        .in("id", selectedRents.map((rent) => rent.id))
         .eq("payment_status", "pending")
-        .select("id")
-        .maybeSingle();
+        .select("id");
 
       if (updateError) throw updateError;
-      if (!data) throw new Error("This rent is no longer pending. Refresh the list and try again.");
+      if (!data?.length) throw new Error("These rents are no longer pending. Refresh the list and try again.");
 
       await fetchRents();
-      setActiveTab("paid");
+      setSelectedRentIds([]);
+      if (data.length !== selectedRents.length) {
+        setError(
+          `${data.length} rent${data.length === 1 ? "" : "s"} paid; ${selectedRents.length - data.length} selected rent${selectedRents.length - data.length === 1 ? "" : "s"} were no longer pending.`
+        );
+      }
     } catch (updateError) {
-      setError(getErrorMessage(updateError, "Could not mark this rent as paid."));
+      setError(getErrorMessage(updateError, "Could not mark the selected rents as paid."));
       setLoading(false);
     }
   };
@@ -463,6 +479,9 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
   });
   const driverRentGroups = Array.from(rentsByDriver.values()).sort((a, b) => a.name.localeCompare(b.name));
   const filteredRentTotal = visibleRents.reduce((total, rent) => total + Number(rent.amount), 0);
+  const canPay = mode === "admin" || mode === "viewer";
+  const selectedVisibleRents = visibleRents.filter((rent) => selectedRentIds.includes(rent.id));
+  const selectedRentTotal = selectedVisibleRents.reduce((total, rent) => total + Number(rent.amount), 0);
   const pendingTotal = pendingRents.reduce((total, rent) => total + Number(rent.amount), 0);
   const paidTotal = paidRents.reduce((total, rent) => total + Number(rent.amount), 0);
   const pendingByDriver = new Map<string, { name: string; amount: number; count: number }>();
@@ -869,7 +888,10 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
           <button
             key={tab}
             type="button"
-            onClick={() => setActiveTab(tab)}
+            onClick={() => {
+              setActiveTab(tab);
+              setSelectedRentIds([]);
+            }}
             className={`rounded-lg px-4 py-2 text-xs font-bold capitalize ${
               activeTab === tab ? "bg-cyan-700 text-white" : "bg-[#121827] text-slate-400 hover:text-white"
             }`}
@@ -915,7 +937,10 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
           Filter by Driver
           <select
             value={filterDriver}
-            onChange={(event) => setFilterDriver(event.target.value)}
+            onChange={(event) => {
+              setSelectedRentIds([]);
+              setFilterDriver(event.target.value);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0b0f19] p-2.5 text-sm text-white"
           >
             <option value="">All Drivers</option>
@@ -930,7 +955,10 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
             type="date"
             value={filterStartDate}
             max={filterEndDate || undefined}
-            onChange={(event) => setFilterStartDate(event.target.value)}
+            onChange={(event) => {
+              setSelectedRentIds([]);
+              setFilterStartDate(event.target.value);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0b0f19] p-2.5 text-sm text-white"
           />
         </label>
@@ -940,7 +968,10 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
             type="date"
             value={filterEndDate}
             min={filterStartDate || undefined}
-            onChange={(event) => setFilterEndDate(event.target.value)}
+            onChange={(event) => {
+              setSelectedRentIds([]);
+              setFilterEndDate(event.target.value);
+            }}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0b0f19] p-2.5 text-sm text-white"
           />
         </label>
@@ -948,6 +979,7 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
           <button
             type="button"
             onClick={() => {
+              setSelectedRentIds([]);
               setFilterDriver("");
               setFilterStartDate("");
               setFilterEndDate("");
@@ -961,6 +993,40 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
           </span>
         </div>
       </div>
+
+      {canPay && activeTab === "pending" && (
+        <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#121827] p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedRentIds(visibleRents.map((rent) => rent.id))}
+              disabled={loading || visibleRents.length === 0}
+              className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+            >
+              Select all visible
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedRentIds([])}
+              disabled={loading || selectedRentIds.length === 0}
+              className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+            >
+              Clear selection
+            </button>
+            <span className="text-xs text-slate-400">
+              {selectedVisibleRents.length} selected · {formatAmount(selectedRentTotal)}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handlePayRents(selectedVisibleRents.map((rent) => rent.id))}
+            disabled={loading || selectedVisibleRents.length === 0}
+            className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-50"
+          >
+            Pay selected ({selectedVisibleRents.length})
+          </button>
+        </div>
+      )}
 
       {driverRentGroups.length > 0 ? (
         <div className="space-y-4">
@@ -978,6 +1044,25 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                   <table className="w-full min-w-[760px] text-left text-xs text-slate-300">
                     <thead className="bg-[#0b0f19]/60 text-slate-400">
                       <tr>
+                        {canPay && activeTab === "pending" && (
+                          <th className="p-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select all pending rents for ${group.name}`}
+                              checked={group.rents.every((rent) => selectedRentIds.includes(rent.id))}
+                              onChange={(event) => {
+                                const groupRentIds = group.rents.map((rent) => rent.id);
+                                setSelectedRentIds((current) =>
+                                  event.target.checked
+                                    ? Array.from(new Set([...current, ...groupRentIds]))
+                                    : current.filter((id) => !groupRentIds.includes(id))
+                                );
+                              }}
+                              disabled={loading}
+                              className="h-4 w-4 accent-cyan-500"
+                            />
+                          </th>
+                        )}
                         <th className="p-3">S.No</th>
                         <th className="p-3">Date</th>
                         <th className="p-3">Vehicle</th>
@@ -990,6 +1075,24 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                     <tbody className="divide-y divide-slate-800">
                       {group.rents.map((rent, index) => (
                         <tr key={rent.id} className="hover:bg-slate-800/40">
+                          {canPay && activeTab === "pending" && (
+                            <td className="p-3">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select rent for ${rent.driver} on ${formatDate(rent.rent_date)}`}
+                                checked={selectedRentIds.includes(rent.id)}
+                                onChange={(event) =>
+                                  setSelectedRentIds((current) =>
+                                    event.target.checked
+                                      ? [...current, rent.id]
+                                      : current.filter((id) => id !== rent.id)
+                                  )
+                                }
+                                disabled={loading}
+                                className="h-4 w-4 accent-cyan-500"
+                              />
+                            </td>
+                          )}
                           <td className="p-3">{index + 1}</td>
                           <td className="whitespace-nowrap p-3">{formatDate(rent.rent_date)}</td>
                           <td className="p-3 text-slate-200">{rent.vehicle || "—"}</td>
@@ -1014,7 +1117,7 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                               {activeTab === "pending" && (
                                 <button
                                   type="button"
-                                  onClick={() => void handlePay(rent.id)}
+                                  onClick={() => void handlePayRents([rent.id])}
                                   disabled={loading}
                                   className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-600 disabled:opacity-50"
                                 >

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
+import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 import { getPartyProductMrpErrorMessage } from "@/lib/party-product-mrp";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
@@ -162,7 +163,7 @@ interface PrintedPackagingReceipt {
 
 interface FillingRequest {
   id: string;
-  batch_no: string;
+  batch_no: string | null;
   req_code?: string;
   mfg_date: string;
   exp_date: string;
@@ -229,7 +230,7 @@ export default function FillingInchargePage() {
   const [masterCartonSettingError, setMasterCartonSettingError] = useState<string | null>(null);
   const cartonLookupSequence = useRef(0);
 
-  const [batchNo, setBatchNo] = useState<string>("BATCH-");
+  const [batchNo, setBatchNo] = useState<string>("");
   const [fixedBatchQty, setFixedBatchQty] = useState<number | null>(null);
   const [mfgDate, setMfgDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [expDate, setExpDate] = useState<string>("");
@@ -328,6 +329,11 @@ export default function FillingInchargePage() {
   useEffect(() => {
     void Promise.resolve().then(fetchLiveSupabaseData);
   }, [fetchLiveSupabaseData]);
+
+  useEffect(
+    () => subscribeToProductChanges(() => void fetchLiveSupabaseData()),
+    [fetchLiveSupabaseData]
+  );
 
   useEffect(() => {
     const lookupSequence = ++packagingStockLookupSequence.current;
@@ -839,8 +845,8 @@ export default function FillingInchargePage() {
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPartyId || !selectedProductId || !pcsRequested || !batchNo.trim() || !mfgDate || !expDate || !retailPrice || !roomNumber) {
-      return alert("Please fill all required fields including Batch No, Expiry Date, Retail Price, and Room.");
+    if (!selectedPartyId || !selectedProductId || !pcsRequested || !mfgDate || !expDate || !retailPrice || !roomNumber) {
+      return alert("Please fill all required fields including Expiry Date, Retail Price, and Room.");
     }
     if (expDate < mfgDate) {
       return alert("Expiry date must be on or after the manufacturing date.");
@@ -883,16 +889,18 @@ export default function FillingInchargePage() {
     setLoading(true);
     let saveStage = "preparing filling request";
     try {
-      saveStage = "checking batch number";
       const normalizedBatchNo = batchNo.trim();
-      const { data: existingBatch, error: batchLookupError } = await supabase
-        .from("filling_requests")
-        .select("id")
-        .ilike("batch_no", normalizedBatchNo.replace(/[\\%_]/g, "\\$&"))
-        .limit(1);
-      if (batchLookupError) throw batchLookupError;
-      if (existingBatch?.length) {
-        throw new Error("This batch number has already been issued. Enter a new batch number.");
+      if (normalizedBatchNo) {
+        saveStage = "checking batch number";
+        const { data: existingBatch, error: batchLookupError } = await supabase
+          .from("filling_requests")
+          .select("id")
+          .ilike("batch_no", normalizedBatchNo.replace(/[\\%_]/g, "\\$&"))
+          .limit(1);
+        if (batchLookupError) throw batchLookupError;
+        if (existingBatch?.length) {
+          throw new Error("This batch number has already been issued. Enter a new batch number.");
+        }
       }
 
       let savedCartonCount = cartonCount;
@@ -929,8 +937,8 @@ export default function FillingInchargePage() {
       const totalWeight = generatedComponents.reduce((sum, c) => sum + c.theoretical_weight_kg, 0);
 
       const payload: Record<string, unknown> = {
-        batch_no: normalizedBatchNo,
-        req_code: normalizedBatchNo,
+        batch_no: normalizedBatchNo || null,
+        req_code: normalizedBatchNo || null,
         mfg_date: mfgDate,
         exp_date: expDate,
         retail_price: parseFloat(retailPrice) || 0,
@@ -972,7 +980,7 @@ export default function FillingInchargePage() {
 
       if (res.error) throw res.error;
 
-      alert(`Filling Requisition (Batch: ${batchNo}) Saved Successfully!`);
+      alert(`Filling Requisition (Batch: ${normalizedBatchNo || "N/A"}) Saved Successfully!`);
 
       void fetchLiveSupabaseData();
 
@@ -996,7 +1004,7 @@ export default function FillingInchargePage() {
       setProductBomPreview([]);
       setProductPackSize(null);
       setProductPackUnit("ML");
-      setBatchNo("BATCH-");
+      setBatchNo("");
     } catch (err) {
       alert(`Database Save Error (${saveStage}): ${getMasterCartonErrorMessage(err, "Could not save the filling request.")}`);
     } finally {
@@ -1264,14 +1272,14 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div>
-                <label className="text-xs text-slate-400 block mb-1">Batch Number</label>
+                <label className="text-xs text-slate-400 block mb-1">Batch Number (Optional)</label>
                 <input
                   type="text"
                   value={batchNo}
                   onChange={(e) => setBatchNo(e.target.value)}
                   disabled={retailPriceLoading}
+                  placeholder="Enter if available"
                   className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg p-3 text-xs text-purple-400 font-mono font-bold"
-                  required
                 />
                 <button
                   type="button"

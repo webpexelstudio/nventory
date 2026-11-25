@@ -5,6 +5,7 @@ import Link from "next/link";
 import TransportationRentPanel from "@/components/TransportationRentPanel";
 import { useAppAuth } from "@/components/AuthGate";
 import { supabase } from "@/lib/supabase";
+import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -125,6 +126,20 @@ export default function WarehouseStaffPortal() {
     };
   }, []);
 
+  const refreshWarehouseData = useCallback(async () => {
+    try {
+      const { parties, products, logs, stock, bom } = await fetchWarehouseData();
+      setPartiesList(parties);
+      setProductsList(products);
+      setInOutLogs(logs);
+      setStockBalances(stock);
+      setProductBomCapacities(bom);
+      setWarehouseDataError(null);
+    } catch (error) {
+      setWarehouseDataError(error instanceof Error ? error.message : String(error));
+    }
+  }, [fetchWarehouseData]);
+
   useEffect(() => {
     let isMounted = true;
     void fetchWarehouseData()
@@ -148,19 +163,10 @@ export default function WarehouseStaffPortal() {
     };
   }, [fetchWarehouseData]);
 
-  const refreshWarehouseData = async () => {
-    try {
-      const { parties, products, logs, stock, bom } = await fetchWarehouseData();
-      setPartiesList(parties);
-      setProductsList(products);
-      setInOutLogs(logs);
-      setStockBalances(stock);
-      setProductBomCapacities(bom);
-      setWarehouseDataError(null);
-    } catch (error) {
-      setWarehouseDataError(error instanceof Error ? error.message : String(error));
-    }
-  };
+  useEffect(
+    () => subscribeToProductChanges(() => void refreshWarehouseData()),
+    [refreshWarehouseData]
+  );
 
   const getProductId = (partyName?: string, productName?: string) => {
     if (!partyName || !productName) return undefined;

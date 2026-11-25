@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/lib/supabase";
+import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 import { useAppAuth } from "@/components/AuthGate";
 import {
   FillingMaterialReturn,
@@ -161,6 +162,13 @@ export default function ClientPortalPage() {
       active = false;
     };
   }, [fetchClientInventoryData, profile?.party_id]);
+
+  useEffect(() => {
+    if (!session) return;
+    return subscribeToProductChanges(() =>
+      void fetchClientInventoryData(session.party_id, session.party_name)
+    );
+  }, [fetchClientInventoryData, session]);
 
   if (!session) {
     return (

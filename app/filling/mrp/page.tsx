@@ -4,6 +4,7 @@ import Link from "next/link";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { getPartyProductMrpErrorMessage } from "@/lib/party-product-mrp";
+import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 
 interface Party {
   id: string;
@@ -94,8 +95,10 @@ export default function PartyProductMrpPage() {
     };
 
     void loadOptions();
+    const unsubscribeProducts = subscribeToProductChanges(() => void loadOptions());
     return () => {
       disposed = true;
+      unsubscribeProducts();
       lookupSequence.current += 1;
     };
   }, []);

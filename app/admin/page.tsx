@@ -313,6 +313,9 @@ export default function AdminPage() {
         }
         setFillingLogs(data ?? []);
       })
+      .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => {
+        void fetchMasterData();
+      })
       .subscribe((status, error) => {
         if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
           console.error("Admin realtime subscription issue:", status, error);
@@ -921,14 +924,17 @@ export default function AdminPage() {
     if (!editingProduct) return;
     setLoading(true);
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("products")
         .update({ product_name: editingProduct.product_name, party_id: editingProduct.party_id })
-        .eq("id", editingProduct.id);
+        .eq("id", editingProduct.id)
+        .select("id")
+        .maybeSingle();
       if (error) throw error;
+      if (!data) throw new Error("This product could not be found. Refresh and try again.");
       alert("Product Info Updated!");
       setEditingProduct(null);
-      fetchMasterData();
+      await fetchMasterData();
     } catch (err: any) {
       alert("Update Error: " + err.message);
     } finally {
