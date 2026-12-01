@@ -390,6 +390,70 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
     }
   };
 
+  const handleMarkRentPending = async (rent: TransportationRent) => {
+    if (!confirm("Mark this paid transportation rent as pending?")) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const { data, error: updateError } = await supabase
+        .from("transportation_rents")
+        .update({ payment_status: "pending", paid_at: null })
+        .eq("id", rent.id)
+        .eq("payment_status", "paid")
+        .select("id")
+        .maybeSingle();
+
+      if (updateError) throw updateError;
+      if (!data) throw new Error("This rent is no longer paid. Refresh the list and try again.");
+
+      await fetchRents();
+    } catch (updateError) {
+      setError(getErrorMessage(updateError, "Could not mark the rent as pending."));
+      setLoading(false);
+    }
+  };
+
+  const handleMarkRentsPending = async (rentIds: string[]) => {
+    const selectedRents = paidRents.filter((rent) => rentIds.includes(rent.id));
+    if (selectedRents.length === 0) {
+      setError("Select at least one paid rent to mark pending.");
+      return;
+    }
+
+    const total = selectedRents.reduce((sum, rent) => sum + Number(rent.amount), 0);
+    const confirmation =
+      selectedRents.length === 1
+        ? "Mark this paid transportation rent as pending?"
+        : `Mark ${selectedRents.length} paid transportation rents as pending? Total: ${formatAmount(total)}`;
+    if (!confirm(confirmation)) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const { data, error: updateError } = await supabase
+        .from("transportation_rents")
+        .update({ payment_status: "pending", paid_at: null })
+        .in("id", selectedRents.map((rent) => rent.id))
+        .eq("payment_status", "paid")
+        .select("id");
+
+      if (updateError) throw updateError;
+      if (!data?.length) throw new Error("These rents are no longer paid. Refresh the list and try again.");
+
+      await fetchRents();
+      setSelectedRentIds([]);
+      if (data.length !== selectedRents.length) {
+        setError(
+          `${data.length} rent${data.length === 1 ? "" : "s"} marked pending; ${selectedRents.length - data.length} selected rent${selectedRents.length - data.length === 1 ? "" : "s"} were no longer paid.`
+        );
+      }
+    } catch (updateError) {
+      setError(getErrorMessage(updateError, "Could not mark the selected rents as pending."));
+      setLoading(false);
+    }
+  };
+
   const handleUpdateRent = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editingRent) return;
@@ -994,7 +1058,7 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
         </div>
       </div>
 
-      {canPay && activeTab === "pending" && (
+      {canPay && (
         <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#121827] p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1017,14 +1081,25 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
               {selectedVisibleRents.length} selected · {formatAmount(selectedRentTotal)}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => void handlePayRents(selectedVisibleRents.map((rent) => rent.id))}
-            disabled={loading || selectedVisibleRents.length === 0}
-            className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-50"
-          >
-            Pay selected ({selectedVisibleRents.length})
-          </button>
+          {activeTab === "pending" ? (
+            <button
+              type="button"
+              onClick={() => void handlePayRents(selectedVisibleRents.map((rent) => rent.id))}
+              disabled={loading || selectedVisibleRents.length === 0}
+              className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-50"
+            >
+              Pay selected ({selectedVisibleRents.length})
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleMarkRentsPending(selectedVisibleRents.map((rent) => rent.id))}
+              disabled={loading || selectedVisibleRents.length === 0}
+              className="rounded-lg bg-amber-700 px-4 py-2 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50"
+            >
+              Mark selected pending ({selectedVisibleRents.length})
+            </button>
+          )}
         </div>
       )}
 
@@ -1044,11 +1119,11 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                   <table className="w-full min-w-[760px] text-left text-xs text-slate-300">
                     <thead className="bg-[#0b0f19]/60 text-slate-400">
                       <tr>
-                        {canPay && activeTab === "pending" && (
+                        {canPay && (
                           <th className="p-3">
                             <input
                               type="checkbox"
-                              aria-label={`Select all pending rents for ${group.name}`}
+                              aria-label={`Select all ${activeTab} rents for ${group.name}`}
                               checked={group.rents.every((rent) => selectedRentIds.includes(rent.id))}
                               onChange={(event) => {
                                 const groupRentIds = group.rents.map((rent) => rent.id);
@@ -1075,7 +1150,7 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                     <tbody className="divide-y divide-slate-800">
                       {group.rents.map((rent, index) => (
                         <tr key={rent.id} className="hover:bg-slate-800/40">
-                          {canPay && activeTab === "pending" && (
+                          {canPay && (
                             <td className="p-3">
                               <input
                                 type="checkbox"
@@ -1122,6 +1197,16 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                                   className="rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-600 disabled:opacity-50"
                                 >
                                   Pay
+                                </button>
+                              )}
+                              {activeTab === "paid" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleMarkRentPending(rent)}
+                                  disabled={loading}
+                                  className="rounded-lg bg-amber-700 px-3 py-1.5 font-bold text-white hover:bg-amber-600 disabled:opacity-50"
+                                >
+                                  Mark Pending
                                 </button>
                               )}
                               <button

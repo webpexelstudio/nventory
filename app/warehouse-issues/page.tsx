@@ -64,6 +64,14 @@ interface FillingRequest {
   components?: ComponentWeightItem[];
 }
 
+const getDispatchComponents = (request: FillingRequest): ComponentWeightItem[] =>
+  request.components?.length ? request.components : [
+    { component_type: "bottle", pcs_requested: request.pcs_requested, weight_10_pcs_grams: 122, theoretical_weight_kg: (request.pcs_requested * 12.2) / 1000 },
+    { component_type: "cap", pcs_requested: request.pcs_requested, weight_10_pcs_grams: 45, theoretical_weight_kg: (request.pcs_requested * 4.5) / 1000 },
+    { component_type: "nozzle", pcs_requested: request.pcs_requested, weight_10_pcs_grams: 15, theoretical_weight_kg: (request.pcs_requested * 1.5) / 1000 },
+    { component_type: "seal", pcs_requested: request.pcs_requested, weight_10_pcs_grams: 5, theoretical_weight_kg: (request.pcs_requested * 0.5) / 1000 },
+  ];
+
 const getRequiredMasterCartonCount = (request: FillingRequest) =>
   request.master_cartons_required ??
   (request.master_carton_pcs && request.master_carton_pcs > 0 && request.pcs_requested > 0
@@ -529,14 +537,10 @@ export default function WarehousePortalPage() {
   const handleOpenDispatchModal = (req: FillingRequest) => {
     setDispatchModalReq(req);
     const initialWts: { [key: string]: string } = {};
-    const comps = req.components || [
-      { component_type: "bottle", theoretical_weight_kg: (req.pcs_requested * 12.2) / 1000 },
-      { component_type: "cap", theoretical_weight_kg: (req.pcs_requested * 4.5) / 1000 },
-      { component_type: "nozzle", theoretical_weight_kg: (req.pcs_requested * 1.5) / 1000 },
-      { component_type: "seal", theoretical_weight_kg: (req.pcs_requested * 0.5) / 1000 },
-    ];
-    comps.forEach((c) => {
-      initialWts[c.component_type] = c.theoretical_weight_kg ? c.theoretical_weight_kg.toFixed(2) : "0";
+    getDispatchComponents(req).forEach((component) => {
+      initialWts[component.component_type] = component.theoretical_weight_kg
+        ? component.theoretical_weight_kg.toFixed(2)
+        : "0";
     });
     setDispatchWeights(initialWts);
   };
@@ -546,56 +550,22 @@ export default function WarehousePortalPage() {
 
     setLoading(true);
     try {
-      let totalDispatchedWeight = 0;
-      const updatedComponents = (dispatchModalReq.components || []).map((c) => {
-        const enteredWt = parseFloat(dispatchWeights[c.component_type]) || c.theoretical_weight_kg || 0;
-        totalDispatchedWeight += enteredWt;
+      const updatedComponents = getDispatchComponents(dispatchModalReq).map((component) => {
+        const enteredWt = parseFloat(dispatchWeights[component.component_type]) ||
+          component.theoretical_weight_kg ||
+          0;
         return {
-          ...c,
+          ...component,
           actual_issued_weight_kg: enteredWt,
         };
       });
 
-      const dispatchTimestamp = new Date().toLocaleString();
-
-      const { error } = await supabase
-        .from("filling_requests")
-        .update({
-          status: "DISPATCHED_BY_WAREHOUSE",
-          actual_dispatched_weight_kg: totalDispatchedWeight,
-          dispatched_at: dispatchTimestamp,
-          components: updatedComponents,
-        })
-        .eq("id", dispatchModalReq.id);
-
+      const { error } = await supabase.rpc("dispatch_filling_request", {
+        p_filling_request_id: dispatchModalReq.id,
+        p_components: updatedComponents,
+        p_dispatched_at: new Date().toLocaleString(),
+      });
       if (error) throw error;
-
-      for (const comp of updatedComponents) {
-        const outQty = comp.pcs_requested || dispatchModalReq.pcs_requested;
-
-        await supabase.from("inventory_logs").insert([
-          {
-            action_type: "OUT",
-            party_name: dispatchModalReq.party_name,
-            product_name: dispatchModalReq.product_name,
-            component_type: comp.component_type,
-            quantity: outQty,
-            remarks: `Dispatched for Batch: ${dispatchModalReq.batch_no || dispatchModalReq.req_code}`,
-            created_at: new Date().toISOString(),
-          },
-        ]);
-
-        const stockItem = stockBalances.find(
-          (s) =>
-            (s.party_id === dispatchModalReq.party_id || s.party_name?.toLowerCase() === dispatchModalReq.party_name?.toLowerCase()) &&
-            s.component_type?.toLowerCase() === comp.component_type?.toLowerCase()
-        );
-
-        if (stockItem) {
-          const newQty = Math.max(0, stockItem.quantity - outQty);
-          await supabase.from("inventory").update({ quantity: newQty }).eq("id", stockItem.id);
-        }
-      }
 
       alert("Batch Dispatched Successfully and Stock OUT logged!");
       setDispatchModalReq(null);
