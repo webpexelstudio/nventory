@@ -556,6 +556,7 @@ export default function WarehousePortalPage() {
           0;
         return {
           ...component,
+          pcs_requested: component.pcs_requested || dispatchModalReq.pcs_requested,
           actual_issued_weight_kg: enteredWt,
         };
       });

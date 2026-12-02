@@ -43,7 +43,8 @@ BEGIN
   IF v_request.status IS DISTINCT FROM 'PENDING_WAREHOUSE' THEN
     RAISE EXCEPTION 'This filling request has already been dispatched or is no longer pending.';
   END IF;
-  IF v_request.party_id IS NULL OR v_request.product_id IS NULL THEN
+  IF nullif(btrim(v_request.party_id), '') IS NULL
+    OR nullif(btrim(v_request.product_id), '') IS NULL THEN
     RAISE EXCEPTION 'This filling request is missing its party or product. Update the request before dispatching.';
   END IF;
 
@@ -73,8 +74,8 @@ BEGIN
     IF v_quantity > 0 THEN
       PERFORM public.record_inventory_movement(
         'OUT',
-        v_request.party_id,
-        v_request.product_id,
+        v_request.party_id::uuid,
+        v_request.product_id::uuid,
         v_component_type,
         v_quantity::integer,
         'Dispatched for Batch: ' || v_batch_no
