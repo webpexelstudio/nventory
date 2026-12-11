@@ -1148,27 +1148,9 @@ export default function WarehousePortalPage() {
       (first.party_name || "General Party").localeCompare(second.party_name || "General Party", undefined, { sensitivity: "base" }) ||
       (first.product_name || "General Product").localeCompare(second.product_name || "General Product", undefined, { sensitivity: "base" })
     );
-  const getStockBalanceCapacity = (stock: StockBalance) => {
-    const componentType = stock.component_type.trim().toLowerCase();
-    const matchingBom = productBomCapacities.find((bom) => {
-      if (bom.component_type.trim().toLowerCase() !== componentType) return false;
-      const bomProducts = Array.isArray(bom.products) ? bom.products : bom.products ? [bom.products] : [];
-      return bomProducts.some((product) => {
-        const productParties = Array.isArray(product.parties)
-          ? product.parties
-          : product.parties
-            ? [product.parties]
-            : [];
-        return (
-          product.product_name.toLowerCase() === stock.product_name?.toLowerCase() &&
-          productParties.some((party) => party.name.toLowerCase() === stock.party_name.toLowerCase())
-        );
-      });
-    });
-    return matchingBom?.ml_capacity == null
-      ? "—"
-      : `${matchingBom.ml_capacity} ${matchingBom.capacity_unit || "ML"}`;
-  };
+  const exportableStockBalances = filteredStockBalances.filter(
+    (stock) => Number(stock.quantity || 0) !== 0
+  );
   const getStockBalanceComponentLabel = (stock: StockBalance) =>
     stock.component_type.trim().toLowerCase() === "master_carton"
       ? `MASTER CARTON (${getMasterCartonLabel(stock)})`
@@ -1191,11 +1173,10 @@ export default function WarehousePortalPage() {
     return matchingLog?.remarks?.trim() || "—";
   };
   const getStockBalanceExportRows = () =>
-    filteredStockBalances.map((stock) => ({
+    exportableStockBalances.map((stock) => ({
       "Party Name": stock.party_name || "General",
       "Product Name": stock.product_name || "General",
       "Component Type": getStockBalanceComponentLabel(stock),
-      "ML / GM": getStockBalanceCapacity(stock),
       "Qty": `${stock.quantity || 0} ${getQuantityUnit(stock.component_type)}`,
       "Remarks": getStockBalanceRemarks(stock),
     }));
@@ -2708,12 +2689,11 @@ export default function WarehousePortalPage() {
                     onClick={() =>
                       exportPDF(
                         "Warehouse Inventory Stock Balance",
-                        ["Party Name", "Product Name", "Component Type", "ML / GM", "Qty", "Remarks"],
-                        filteredStockBalances.map((stock) => [
+                        ["Party Name", "Product Name", "Component Type", "Qty", "Remarks"],
+                        exportableStockBalances.map((stock) => [
                           stock.party_name || "General",
                           stock.product_name || "General",
                           getStockBalanceComponentLabel(stock),
-                          getStockBalanceCapacity(stock),
                           `${stock.quantity || 0} ${getQuantityUnit(stock.component_type)}`,
                           getStockBalanceRemarks(stock),
                         ])

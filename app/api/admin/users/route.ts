@@ -5,7 +5,15 @@ import { z } from "zod";
 
 export const runtime = "nodejs";
 
-const userRoleSchema = z.enum(["admin", "warehouse", "inventory_viewer", "filling", "client"]);
+const userRoleSchema = z.enum([
+  "admin",
+  "warehouse",
+  "inventory_viewer",
+  "filling",
+  "transport",
+  "transport_filling_requester",
+  "client",
+]);
 const uuidSchema = z.string().uuid();
 const createUserSchema = z.object({
   email: z.email().trim(),
@@ -80,7 +88,7 @@ async function authorizeAdmin() {
   }
 
   try {
-    return { actor: userData.user, admin: createAdminClient() } as const;
+    return { actor: userData.user, admin: createAdminClient(), userClient } as const;
   } catch (error) {
     return { response: jsonError(error instanceof Error ? error.message : String(error), 500) } as const;
   }
@@ -94,7 +102,7 @@ export async function GET() {
   const auth = await authorizeAdmin();
   if ("response" in auth) return auth.response;
 
-  const { data: profiles, error: profilesError } = await auth.admin
+  const { data: profiles, error: profilesError } = await auth.userClient
     .from("user_profiles")
     .select("user_id, role, party_id, is_active, created_at")
     .order("created_at", { ascending: false });

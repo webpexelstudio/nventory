@@ -11,11 +11,28 @@ session; it does not require a separate API host or service-role key.
 ## Supabase authentication and roles
 
 The app uses Supabase Auth email/password accounts with database-enforced roles:
-`admin`, `warehouse`, `inventory_viewer`, `filling`, and `client`. Inventory
-viewers can view inventory and transportation records and add rent entries, but
-cannot edit or pay existing rents. The client portal uses the same
-authenticated login as staff and is restricted to the party linked to its
-account. The former client username/PIN login is no longer used.
+`admin`, `warehouse`, `inventory_viewer`, `filling`, `transport`,
+`transport_filling_requester`, and `client`. Transportation accounts can access
+only transportation, add drivers and rent entries, and view only the rents they
+created; they cannot edit or pay existing rents. The combined transport/filling
+request role can submit filling requests for Nigehban and Maxitech directly on
+the transportation sheet and view only its own requests. It has no MRP,
+production-sheet, or filling management access. Inventory viewers can view
+inventory and transportation records and add rent entries, but cannot edit or
+pay existing rents. The client
+portal uses the same authenticated login as staff and is restricted to the
+party linked to its account. The former client username/PIN login is no longer
+used.
+
+Operational records are shared by their workflow group: warehouse, filling, and
+inventory-viewer accounts share inventory operations; warehouse and
+inventory-viewer accounts share transportation rents, while transport accounts
+see only their own rents; filling accounts share production records. This is
+role/workflow-group isolation, not private storage per individual account.
+Administrators can access all operational records. Operational records created
+before the data-scope migration are administrator-only. Party, product, and
+configuration visibility follows each role's row-level policies; the limited
+request role is restricted to Nigehban and Maxitech and cannot access MRP data.
 
 Before deploying the app changes:
 
@@ -60,18 +77,52 @@ Before deploying the app changes:
    edits and removals are also recorded; removing a task archives it so its
    history remains available. If this migration was applied before, re-run its
    latest version to add task editing and archiving support.
-10. Create the first administrator in **Authentication → Users** in the
+10. Back up the Supabase project and apply
+   `supabase/migrations/20261209120000_scope_operational_data_by_role.sql`.
+   New operational records are scoped to their workflow group; existing
+   operational records remain visible only to administrators.
+11. Apply
+   `supabase/migrations/20261210100000_add_transportation_user_role.sql`.
+   This adds the transportation-only role for use in **Admin → User Access & Roles**.
+12. Apply
+   `supabase/migrations/20261210120000_limit_transport_rents_to_creator.sql`.
+   Transport accounts can then view only the rent entries they created.
+13. Apply
+   `supabase/migrations/20261210140000_add_limited_transport_filling_requester.sql`.
+   This adds the restricted combined role and own-request visibility.
+14. Apply
+   `supabase/migrations/20261210160000_simplify_limited_filling_request.sql`.
+   This enables the limited requester to load master carton options and submit
+   requests without batch, room, manufacturing/expiry date, or retail price.
+15. Apply
+   `supabase/migrations/20261210180000_fix_filling_request_batch_id_types.sql`.
+   This fixes filling request submission when party/product IDs use different
+   database types across requests and MRP settings.
+16. Apply
+   `supabase/migrations/20261210200000_add_limited_request_component_stock_check.sql`.
+   This checks component stock for the limited filling requester without
+   exposing inventory rows directly.
+17. Apply
+   `supabase/migrations/20261210220000_show_live_limited_request_component_stock.sql`.
+   This returns live required, available, and shortage quantities for the
+   selected product's components.
+18. Apply
+   `supabase/migrations/20261210230000_match_admin_live_stock_balance.sql`.
+   This matches balances using the same product/party ID and legacy-name rules
+   as the Admin inventory balance.
+19. Create the first administrator in **Authentication → Users** in the
    Supabase Dashboard. Copy that user's UID.
-11. In the SQL Editor, assign the first admin role using the copied UID:
+20. In the SQL Editor, assign the first admin role using the copied UID:
 
    ```sql
    INSERT INTO public.user_profiles (user_id, role)
    VALUES ('PASTE-AUTH-USER-UUID-HERE', 'admin');
    ```
 
-12. Sign in to the app as that user. Create accounts, set/reset their passwords,
+21. Sign in to the app as that user. Create accounts, set/reset their passwords,
    assign roles and (for clients) parties, and enable/disable access in
-   **Admin → User Access & Roles**. Passwords are managed by Supabase Auth.
+   **Admin → User Access & Roles**. The account list can be exported to PDF
+   or Excel with party names. Passwords are managed by Supabase Auth.
 
 The migration does not remove existing rows from `party_access`; it revokes
 application access to that legacy PIN table. Existing client PINs will not

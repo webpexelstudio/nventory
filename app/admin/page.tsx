@@ -6,6 +6,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import jsPDF from "jspdf";
+import { exportToExcel, exportToPDF } from "@/lib/exportUtils";
 
 interface Party {
   id: string;
@@ -61,7 +62,14 @@ interface MasterCartonOption {
 
 interface ManagedAppUser {
   user_id: string;
-  role: "admin" | "warehouse" | "inventory_viewer" | "filling" | "client";
+  role:
+    | "admin"
+    | "warehouse"
+    | "inventory_viewer"
+    | "filling"
+    | "transport"
+    | "transport_filling_requester"
+    | "client";
   party_id: string | null;
   email: string;
   is_active: boolean;
@@ -1328,6 +1336,35 @@ export default function AdminPage() {
     }
   }
 
+  const getAppUserExportData = () =>
+    appUsers.map((appUser) => ({
+      Email: appUser.email,
+      Role: appUser.role,
+      Party: partiesList.find((party) => party.id === appUser.party_id)?.name ?? "—",
+      Status: appUser.is_active ? "ENABLED" : "DISABLED",
+    }));
+
+  const handleExportAppUsersToExcel = () => {
+    try {
+      exportToExcel(getAppUserExportData(), "App_Accounts");
+    } catch (error) {
+      setAppUsersError(`Could not export app accounts to Excel: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
+  const handleExportAppUsersToPDF = () => {
+    try {
+      const users = getAppUserExportData();
+      exportToPDF(
+        ["Email", "Role", "Party", "Status"],
+        users.map((user) => [user.Email, user.Role, user.Party, user.Status]),
+        "App Accounts"
+      );
+    } catch (error) {
+      setAppUsersError(`Could not export app accounts to PDF: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   const handleSaveAppUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (userRole === "client" && !userPartyId) {
@@ -2445,6 +2482,8 @@ export default function AdminPage() {
                     <option value="admin">Admin</option>
                     <option value="warehouse">Warehouse</option>
                     <option value="inventory_viewer">Inventory Viewer (rent add only)</option>
+                    <option value="transport">Transportation (transport only)</option>
+                    <option value="transport_filling_requester">Transportation + Filling Request (limited)</option>
                     <option value="filling">Filling</option>
                     <option value="client">Client</option>
                   </select>
@@ -2552,7 +2591,17 @@ export default function AdminPage() {
             </div>
 
             <div className="bg-[#121827] border border-slate-800 p-6 rounded-xl shadow-lg space-y-4">
-              <h3 className="text-sm font-semibold text-slate-200">App accounts</h3>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h3 className="text-sm font-semibold text-slate-200">App accounts</h3>
+                <div className="flex gap-2">
+                  <button type="button" onClick={handleExportAppUsersToExcel} disabled={appUsers.length === 0} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-600 disabled:opacity-50">
+                    Export Excel
+                  </button>
+                  <button type="button" onClick={handleExportAppUsersToPDF} disabled={appUsers.length === 0} className="rounded-lg bg-rose-700 px-3 py-2 text-xs font-medium text-white hover:bg-rose-600 disabled:opacity-50">
+                    Export PDF
+                  </button>
+                </div>
+              </div>
               {appUsersError && (
                 <p role="alert" className="rounded-lg border border-rose-800 bg-rose-950/40 p-3 text-xs text-rose-300">
                   {appUsersError}

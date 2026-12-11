@@ -18,7 +18,7 @@ interface TransportationRent {
 }
 
 interface TransportationRentPanelProps {
-  mode: "admin" | "viewer" | "read-only" | "add-only";
+  mode: "admin" | "viewer" | "read-only" | "add-only" | "transport";
 }
 
 interface Company {
@@ -189,6 +189,7 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
           ? `${selectedCompany.name} — ${selectedTripDetail}`
           : selectedCompany.name,
         payment_status: "pending",
+        owner_scope: "warehouse",
       });
       if (insertError) throw insertError;
 
@@ -710,10 +711,12 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
 
   return (
     <section className="space-y-5">
-      {mode === "admin" && (
+      {(mode === "admin" || mode === "transport") && (
         <>
           <section className="rounded-2xl border border-slate-800 bg-[#121827] p-4">
-            <h2 className="mb-3 text-sm font-bold text-white">Manage Drivers</h2>
+            <h2 className="mb-3 text-sm font-bold text-white">
+              {mode === "admin" ? "Manage Drivers" : "Add Transportation Driver"}
+            </h2>
             <form onSubmit={handleAddDriver} className="mb-4 flex flex-col gap-2 sm:flex-row">
               <input
                 value={driverName}
@@ -736,24 +739,26 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
                 {drivers.map((item) => (
                   <li key={item.id} className="flex items-center justify-between gap-3 py-2">
                     <span className="text-sm text-slate-200">{item.name}</span>
-                    <div className="flex shrink-0 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setEditingDriver({ ...item })}
-                        disabled={loading}
-                        className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-600 disabled:opacity-50"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteDriver(item)}
-                        disabled={loading}
-                        className="rounded-lg bg-rose-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        Delete
-                      </button>
-                    </div>
+                    {mode === "admin" && (
+                      <div className="flex shrink-0 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingDriver({ ...item })}
+                          disabled={loading}
+                          className="rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-600 disabled:opacity-50"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteDriver(item)}
+                          disabled={loading}
+                          className="rounded-lg bg-rose-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -765,11 +770,13 @@ export default function TransportationRentPanel({ mode }: TransportationRentPane
         </>
       )}
 
-      {(mode === "viewer" || mode === "read-only" || mode === "add-only") && (
+      {(mode === "viewer" || mode === "read-only" || mode === "add-only" || mode === "transport") && (
         <div>
           <h2 className="text-lg font-bold text-white">Transportation Rents</h2>
           <p className="mt-1 text-xs text-slate-400">
-            {mode === "add-only"
+            {mode === "transport"
+              ? "Add drivers and rent records. You can view only the rents you created."
+              : mode === "add-only"
               ? "Add transportation rent records. Existing records are view-only."
               : mode === "read-only"
               ? "View transportation rent records."

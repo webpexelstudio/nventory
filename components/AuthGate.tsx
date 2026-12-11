@@ -5,7 +5,14 @@ import { usePathname, useRouter } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
 
-export type AppRole = "admin" | "warehouse" | "inventory_viewer" | "filling" | "client";
+export type AppRole =
+  | "admin"
+  | "warehouse"
+  | "inventory_viewer"
+  | "filling"
+  | "transport"
+  | "transport_filling_requester"
+  | "client";
 
 export interface UserProfile {
   user_id: string;
@@ -26,7 +33,7 @@ const routePermissions: Record<string, AppRole[]> = {
   "/admin": ["admin"],
   "/warehouse-issues": ["admin", "warehouse"],
   "/inventory-viewer": ["admin", "warehouse", "inventory_viewer"],
-  "/transportation-rent": ["admin"],
+  "/transportation-rent": ["admin", "transport", "transport_filling_requester"],
   "/filling": ["admin", "filling", "warehouse"],
   "/filling-returns": ["admin", "filling", "warehouse", "client"],
   "/production-sheet": ["admin", "filling"],
@@ -38,6 +45,8 @@ const roleHome: Record<AppRole, string> = {
   warehouse: "/inventory-viewer",
   inventory_viewer: "/inventory-viewer",
   filling: "/filling",
+  transport: "/transportation-rent",
+  transport_filling_requester: "/transportation-rent",
   client: "/client-portal",
 };
 
