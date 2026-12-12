@@ -2,8 +2,8 @@
 
 :root {
   color-scheme: light;
-  --background: #f1f5f9;
-  --foreground: #0f172a;
+  --background: #edf3f7;
+  --foreground: #172033;
 }
 
 @theme inline {
@@ -20,7 +20,7 @@ body {
 }
 
 [class~="bg-[#0b0f19]"] {
-  background-color: #f1f5f9;
+  background-color: #eef3f8;
 }
 
 [class~="bg-[#121827]"] {
@@ -30,7 +30,7 @@ body {
 [class~="bg-slate-950"],
 [class~="bg-slate-950/90"],
 [class~="bg-slate-950/80"] {
-  background-color: #ffffff;
+  background-color: #f8fafc;
 }
 
 [class~="bg-slate-900"],
@@ -39,15 +39,15 @@ body {
 [class~="bg-slate-800/50"],
 [class~="bg-slate-800/40"],
 [class~="bg-slate-800/30"] {
-  background-color: #f1f5f9;
+  background-color: #eef3f8;
 }
 
 [class~="bg-slate-800"] {
-  background-color: #e2e8f0;
+  background-color: #e8eff5;
 }
 
 [class~="bg-slate-700"] {
-  background-color: #cbd5e1;
+  background-color: #d4dde8;
 }
 
 [class~="text-slate-100"] {
@@ -73,11 +73,33 @@ body {
 [class~="border-slate-800"],
 [class~="border-slate-700"],
 [class~="divide-slate-800"] {
-  border-color: #dbe3ee;
+  border-color: #dfe7ef;
 }
 
 [class~="hover:bg-slate-800"]:hover,
 [class~="hover:bg-slate-800/50"]:hover,
 [class~="hover:bg-slate-700"]:hover {
-  background-color: #e2e8f0;
+  background-color: #edf3f8;
+}
+
+input,
+select,
+textarea {
+  caret-color: #2563eb;
+}
+
+input,
+select,
+textarea,
+button {
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 160ms;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: #60a5fa;
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.16);
 }

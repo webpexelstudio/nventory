@@ -613,15 +613,17 @@ export default function AdminPage() {
       if (fillingError) throw fillingError;
       setFillingLogs(fillingData ?? []);
 
-      const { data: whData } = await supabase
+      const { data: whData, error: warehouseLogsError } = await supabase
         .from("inventory_logs")
         .select("*")
         .order("created_at", { ascending: false });
+      if (warehouseLogsError) throw warehouseLogsError;
       if (whData) setWarehouseLogs(whData);
 
-      const { data: invData } = await supabase
+      const { data: invData, error: inventoryError } = await supabase
         .from("inventory")
         .select("*");
+      if (inventoryError) throw inventoryError;
       if (invData) setInventoryList(invData);
 
       let { data: cartonSettings, error: cartonSettingsError } = await supabase
@@ -1656,23 +1658,23 @@ export default function AdminPage() {
         <nav aria-label="Admin shortcuts" className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
           <Link
             href="/transportation-rent"
-            className="flex min-h-14 items-center rounded-lg border border-cyan-800/80 bg-cyan-950/30 px-4 py-3 text-sm font-semibold leading-snug text-cyan-200 transition hover:border-cyan-600 hover:bg-cyan-900/50"
+            className="flex min-h-14 items-center rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-semibold leading-snug text-cyan-800 transition hover:border-cyan-300 hover:bg-cyan-100"
           >
             Transportation Rent &amp; Payments
           </Link>
           <Link
             href="/production-sheet"
-            className="flex min-h-14 items-center rounded-lg border border-emerald-800/80 bg-emerald-950/30 px-4 py-3 text-sm font-semibold leading-snug text-emerald-200 transition hover:border-emerald-600 hover:bg-emerald-900/50"
+            className="flex min-h-14 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold leading-snug text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100"
           >
             Hourly Production Sheet
           </Link>
           <Link
             href="/admin/daily-tasks"
-            className="flex min-h-14 items-center rounded-lg border border-amber-800/80 bg-amber-950/30 px-4 py-3 text-sm font-semibold leading-snug text-amber-200 transition hover:border-amber-600 hover:bg-amber-900/50"
+            className="flex min-h-14 items-center rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold leading-snug text-amber-900 transition hover:border-amber-300 hover:bg-amber-100"
           >
             Daily Task Tracker
           </Link>
-          <span className="flex min-h-14 items-center rounded-lg border border-slate-700 bg-slate-800/40 px-4 py-3 text-sm font-semibold leading-snug text-slate-400">
+          <span className="flex min-h-14 items-center rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 text-sm font-semibold leading-snug text-slate-600">
             Filling Returns &amp; Damage <span className="ml-1 text-xs font-medium text-slate-500">Coming Soon</span>
           </span>
         </nav>
@@ -2118,7 +2120,7 @@ export default function AdminPage() {
                         <td className="p-3 font-semibold">{stock.party_name || "—"}</td>
                         <td className="p-3 text-emerald-400">{stock.product_name || "—"}</td>
                         <td className="p-3 font-mono">{stock.carton_name || (stock.carton_count ? `#${stock.carton_count}` : "Shared / unspecified")}</td>
-                        <td className="p-3 font-mono font-bold text-amber-300">{stock.quantity ?? 0}</td>
+                        <td className="p-3 font-mono font-bold text-amber-800">{stock.quantity ?? 0}</td>
                       </tr>
                     ))}
                     {masterCartonInventory.length === 0 && (
@@ -2417,7 +2419,7 @@ export default function AdminPage() {
                         <td className="p-3 font-semibold">{inv.party_name}</td>
                         <td className="p-3 text-emerald-400">{inv.product_name}</td>
                         <td className="p-3 uppercase">{inv.component_type}</td>
-                        <td className="p-3 font-mono text-amber-300">{inv.quantity || 0}</td>
+                        <td className="p-3 font-mono font-bold text-amber-800">{inv.quantity || 0}</td>
                         <td className="p-3 whitespace-nowrap text-slate-400">{lastIn?.created_at ? new Date(lastIn.created_at).toLocaleString() : "-"}</td>
                         <td className="p-3 whitespace-nowrap text-slate-400">{lastOut?.created_at ? new Date(lastOut.created_at).toLocaleString() : "-"}</td>
                       </tr>
@@ -2548,7 +2550,7 @@ export default function AdminPage() {
                               <tr key={i}>
                                 <td className="p-2.5 font-bold text-emerald-400">{inv.product_name}</td>
                                 <td className="p-2.5 uppercase">{inv.component_type}</td>
-                                <td className="p-2.5 font-mono text-amber-300">{inv.quantity || 0}</td>
+                                <td className="p-2.5 font-mono font-bold text-amber-800">{inv.quantity || 0}</td>
                               </tr>
                             ))
                           ) : (

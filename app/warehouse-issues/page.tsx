@@ -330,10 +330,12 @@ export default function WarehousePortalPage() {
         setMaterialReturns((materialReturnData ?? []) as FillingMaterialReturn[]);
       }
 
-      const { data: logData } = await supabase.from("inventory_logs").select("*").order("created_at", { ascending: false });
+      const { data: logData, error: logsError } = await supabase.from("inventory_logs").select("*").order("created_at", { ascending: false });
+      if (logsError) throw logsError;
       if (logData) setInOutLogs(logData);
 
-      const { data: stockData } = await supabase.from("inventory").select("*");
+      const { data: stockData, error: stockError } = await supabase.from("inventory").select("*");
+      if (stockError) throw stockError;
       if (stockData) setStockBalances(stockData);
 
       const { data: cartonOptionsData, error: cartonOptionsError } = await supabase
@@ -2727,7 +2729,7 @@ export default function WarehousePortalPage() {
                           <td className="p-3 font-bold text-white">{stk.party_name || "General Party"}</td>
                           <td className="p-3 text-emerald-400">{stk.product_name || "General Product"}</td>
                           <td className="p-3 uppercase text-indigo-300">{getStockBalanceComponentLabel(stk)}</td>
-                          <td className="p-3 font-mono font-bold text-amber-300 whitespace-nowrap">{stk.quantity || 0} {getQuantityUnit(stk.component_type)}</td>
+                          <td className="p-3 font-mono font-bold text-amber-800 whitespace-nowrap">{stk.quantity || 0} {getQuantityUnit(stk.component_type)}</td>
                           <td className="p-3 text-slate-400">{getStockBalanceRemarks(stk)}</td>
                         </tr>
                       ))}

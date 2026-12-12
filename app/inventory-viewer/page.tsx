@@ -924,7 +924,7 @@ export default function WarehouseStaffPortal() {
                           <td className="p-3 font-bold text-white">{stk.party_name}</td>
                           <td className="p-3 text-emerald-400">{stk.product_name || "General"}</td>
                           <td className="p-3 uppercase text-indigo-300">{stk.component_type}</td>
-                          <td className="p-3 font-mono font-bold text-amber-300 whitespace-nowrap">{stk.quantity} Pcs</td>
+                          <td className="p-3 font-mono font-bold text-amber-800 whitespace-nowrap">{stk.quantity} Pcs</td>
                           <td className="p-3 text-slate-400">{getStockBalanceRemarks(stk)}</td>
                         </tr>
                       ))}
