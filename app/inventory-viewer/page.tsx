@@ -53,13 +53,26 @@ interface ProductBomCapacity {
   capacity_unit: "ML" | "GM" | null;
 }
 
+interface PdfDocument {
+  id: string;
+  name: string;
+  size: number;
+  url: string;
+  storagePath: string;
+  uploadedAt: string;
+}
+
 type ExportCell = string | number | null;
 type ExportRow = Record<string, ExportCell>;
 
 export default function WarehouseStaffPortal() {
-  const { profile, user } = useAppAuth();
-  const isInventoryViewer = profile?.role === "inventory_viewer";
-  const [activeTab, setActiveTab] = useState<"balance" | "stock_entry" | "stock_in" | "stock_out" | "transportation_rent">("balance");
+  const { user } = useAppAuth();
+  const [activeTab, setActiveTab] = useState<"balance" | "stock_entry" | "stock_in" | "stock_out" | "pdf_documents" | "transportation_rent">("balance");
+  const [pdfDocuments, setPdfDocuments] = useState<PdfDocument[]>([]);
+  const [pdfLayout, setPdfLayout] = useState<"table" | "grid" | "list">("table");
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfUploading, setPdfUploading] = useState(false);
+  const [pdfLoading, setPdfLoading] = useState(true);
 
   // Master Data
   const [partiesList, setPartiesList] = useState<Party[]>([]);
@@ -167,6 +180,186 @@ export default function WarehouseStaffPortal() {
     () => subscribeToProductChanges(() => void refreshWarehouseData()),
     [refreshWarehouseData]
   );
+
+  const fetchPdfDocuments = useCallback(async () => {
+    setPdfLoading(true);
+    setPdfError(null);
+
+    try {
+      const { data, error } = await supabase
+        .from("pdf_documents")
+        .select("id, file_name, file_path, file_size, created_at")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+
+      const rows = data ?? [];
+      const documents = await Promise.all(rows.map(async (row) => {
+        const { data: signedData, error: signedError } = await supabase.storage
+          .from("pdf_documents")
+          .createSignedUrl(row.file_path, 60 * 60);
+        if (signedError) throw signedError;
+
+        return {
+          id: row.id,
+          name: row.file_name,
+          size: row.file_size,
+          url: signedData.signedUrl,
+          storagePath: row.file_path,
+          uploadedAt: new Date(row.created_at).toLocaleString(),
+        };
+      }));
+
+      setPdfDocuments(documents);
+    } catch (error: unknown) {
+      setPdfError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPdfLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void fetchPdfDocuments();
+    });
+  }, [fetchPdfDocuments]);
+
+  const handlePdfUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    setPdfError(null);
+    const selectedFiles = Array.from(event.target.files ?? []);
+    if (selectedFiles.length === 0) return;
+
+    const rejectedNames: string[] = [];
+    setPdfUploading(true);
+
+    try {
+      for (const file of selectedFiles) {
+      const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+      if (!isPdf) {
+        rejectedNames.push(file.name);
+        continue;
+      }
+      if (file.size > 25 * 1024 * 1024) {
+        rejectedNames.push(`${file.name} (over 25 MB)`);
+        continue;
+      }
+
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const storagePath = `${user?.id ?? "unknown"}/${crypto.randomUUID()}/${safeName}`;
+        const { error: uploadError } = await supabase.storage
+          .from("pdf_documents")
+          .upload(storagePath, file, {
+            contentType: "application/pdf",
+            upsert: false,
+          });
+        if (uploadError) throw uploadError;
+
+        const { error: metadataError } = await supabase
+          .from("pdf_documents")
+          .insert({
+            file_name: file.name,
+            file_path: storagePath,
+            mime_type: "application/pdf",
+            file_size: file.size,
+            uploaded_by: user?.id,
+          });
+        if (metadataError) {
+          await supabase.storage.from("pdf_documents").remove([storagePath]);
+          throw metadataError;
+        }
+      }
+      await fetchPdfDocuments();
+    } catch (error: unknown) {
+      setPdfError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPdfUploading(false);
+      if (rejectedNames.length > 0) {
+        setPdfError((current) => [
+          current,
+          `Skipped invalid or oversized files: ${rejectedNames.join(", ")}`,
+        ].filter(Boolean).join(" "));
+      }
+      event.target.value = "";
+    }
+  };
+
+  const removePdfDocument = async (documentId: string) => {
+    const documentToRemove = pdfDocuments.find((document) => document.id === documentId);
+    if (!documentToRemove) return;
+
+    setPdfError(null);
+    const { error: storageError } = await supabase.storage
+      .from("pdf_documents")
+      .remove([documentToRemove.storagePath]);
+    if (storageError) {
+      setPdfError(storageError.message);
+      return;
+    }
+
+    const { error: metadataError } = await supabase
+      .from("pdf_documents")
+      .delete()
+      .eq("id", documentId);
+    if (metadataError) {
+      setPdfError(metadataError.message);
+      return;
+    }
+
+    setPdfDocuments((current) => current.filter((document) => document.id !== documentId));
+  };
+
+  const clearPdfDocuments = async () => {
+    setPdfError(null);
+    const storagePaths = pdfDocuments.map((document) => document.storagePath);
+    if (storagePaths.length === 0) return;
+
+    const { error: storageError } = await supabase.storage
+      .from("pdf_documents")
+      .remove(storagePaths);
+    if (storageError) {
+      setPdfError(storageError.message);
+      return;
+    }
+
+    const documentIds = pdfDocuments.map((document) => document.id);
+    const { error: metadataError } = await supabase
+      .from("pdf_documents")
+      .delete()
+      .in("id", documentIds);
+    if (metadataError) {
+      setPdfError(metadataError.message);
+      return;
+    }
+
+    setPdfDocuments([]);
+  };
+
+  const formatPdfSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const downloadPdfJson = () => {
+    const jsonData = pdfDocuments.map((document) => ({
+      id: document.id,
+      file_name: document.name,
+      file_path: document.storagePath,
+      mime_type: "application/pdf",
+      file_size: document.size,
+      uploaded_at: document.uploadedAt,
+    }));
+    const blob = new Blob([JSON.stringify(jsonData, null, 2)], {
+      type: "application/json",
+    });
+    const downloadUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = `pdf_documents_${new Date().toISOString().split("T")[0]}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(downloadUrl);
+  };
 
   const getProductId = (partyName?: string, productName?: string) => {
     if (!partyName || !productName) return undefined;
@@ -437,11 +630,9 @@ export default function WarehouseStaffPortal() {
           <h1 className="text-xl sm:text-2xl font-extrabold text-white mt-1">Stock Balance, IN & OUT Viewer</h1>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-          {!isInventoryViewer && (
-            <Link href="/production-sheet" className="w-full rounded-xl border border-cyan-700 bg-cyan-800 px-3 py-2 text-center text-xs font-bold text-white hover:bg-cyan-700 sm:w-auto">
-              Hourly Production Sheet
-            </Link>
-          )}
+          <Link href="/production-sheet" className="w-full rounded-xl border border-cyan-700 bg-cyan-800 px-3 py-2 text-center text-xs font-bold text-white hover:bg-cyan-700 sm:w-auto">
+            Hourly Production Sheet
+          </Link>
           <button
             onClick={refreshWarehouseData}
             className="w-full rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-center text-xs font-bold text-slate-200 hover:bg-slate-700 sm:w-auto"
@@ -490,6 +681,14 @@ export default function WarehouseStaffPortal() {
             }`}
           >
             📤 Stock OUT History
+          </button>
+          <button
+            onClick={() => setActiveTab("pdf_documents")}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 ${
+              activeTab === "pdf_documents" ? "bg-emerald-600 text-white shadow-lg" : "bg-[#121827] text-slate-400 hover:text-white"
+            }`}
+          >
+            📄 PDF Documents
           </button>
           <button
             onClick={() => setActiveTab("transportation_rent")}
@@ -966,8 +1165,204 @@ export default function WarehouseStaffPortal() {
             </div>
           </div>
         )}
+        {activeTab === "pdf_documents" && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-slate-800 bg-[#121827] p-4 sm:p-6 shadow-xl">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-white sm:text-md">PDF Documents</h2>
+                  <p className="mt-1 text-xs normal-case text-slate-400">
+                    Select PDF files to preview them in a grid or list.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <label className="cursor-pointer rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-blue-700">
+                    <input
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      multiple
+                      disabled={pdfUploading}
+                      onChange={handlePdfUpload}
+                      className="hidden"
+                    />
+                    {pdfUploading ? "Uploading..." : "+ Upload PDF"}
+                  </label>
+                  {pdfDocuments.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={downloadPdfJson}
+                        className="rounded-lg border border-emerald-700/60 bg-emerald-950/30 px-4 py-2 text-xs font-bold text-emerald-300 transition hover:bg-emerald-950/60"
+                      >
+                        Download JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearPdfDocuments}
+                        className="rounded-lg border border-rose-700/60 bg-rose-950/30 px-4 py-2 text-xs font-bold text-rose-300 transition hover:bg-rose-950/60"
+                      >
+                        Clear All
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {pdfError && (
+                <p role="alert" className="mt-4 rounded-lg border border-amber-700/50 bg-amber-950/30 p-3 text-xs normal-case text-amber-300">
+                  {pdfError}
+                </p>
+              )}
+            </div>
+
+            {pdfLoading ? (
+              <div className="rounded-2xl border border-slate-800 bg-[#121827]/50 px-6 py-16 text-center">
+                <p className="text-sm font-bold text-slate-300">Loading PDF documents...</p>
+              </div>
+            ) : pdfDocuments.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-700 bg-[#121827]/50 px-6 py-16 text-center">
+                <div className="text-4xl">📄</div>
+                <p className="mt-3 text-sm font-bold text-slate-300">No PDF files uploaded</p>
+                <p className="mt-1 text-xs normal-case text-slate-500">Upload one or more PDF documents to view them here.</p>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs normal-case text-slate-400">
+                    {pdfDocuments.length} PDF {pdfDocuments.length === 1 ? "document" : "documents"}
+                  </p>
+                  <div className="flex rounded-lg border border-slate-700 bg-[#121827] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setPdfLayout("table")}
+                      className={`rounded-md px-3 py-1.5 text-xs font-bold ${
+                        pdfLayout === "table" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      Table
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfLayout("grid")}
+                      className={`rounded-md px-3 py-1.5 text-xs font-bold ${
+                        pdfLayout === "grid" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      Grid
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPdfLayout("list")}
+                      className={`rounded-md px-3 py-1.5 text-xs font-bold ${
+                        pdfLayout === "list" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      List
+                    </button>
+                  </div>
+                </div>
+
+                {pdfLayout === "table" ? (
+                  <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-[#121827] shadow-xl">
+                    <table className="w-full text-left text-xs text-slate-300">
+                      <thead className="bg-[#0b0f19] text-slate-400 uppercase font-semibold">
+                        <tr>
+                          <th className="p-3">File Name</th>
+                          <th className="p-3">Type</th>
+                          <th className="p-3 text-amber-400">File Size</th>
+                          <th className="p-3">Uploaded At</th>
+                          <th className="p-3">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {pdfDocuments.map((document) => (
+                          <tr key={document.id} className="hover:bg-slate-800/50">
+                            <td className="max-w-xs p-3">
+                              <p className="truncate font-bold normal-case text-white" title={document.name}>
+                                {document.name}
+                              </p>
+                              <p className="mt-1 truncate text-[10px] normal-case text-slate-500" title={document.storagePath}>
+                                {document.storagePath}
+                              </p>
+                            </td>
+                            <td className="p-3 normal-case text-indigo-300">application/pdf</td>
+                            <td className="p-3 font-mono font-bold text-amber-300 whitespace-nowrap">
+                              {formatPdfSize(document.size)}
+                            </td>
+                            <td className="p-3 whitespace-nowrap normal-case text-slate-400">
+                              {document.uploadedAt}
+                            </td>
+                            <td className="p-3">
+                              <div className="flex gap-2 whitespace-nowrap">
+                                <a
+                                  href={document.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="rounded-md border border-blue-700/60 px-2 py-1 text-[10px] font-bold text-blue-400 hover:bg-blue-950/40"
+                                >
+                                  Open
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => removePdfDocument(document.id)}
+                                  className="rounded-md border border-slate-700 px-2 py-1 text-[10px] font-bold text-slate-300 hover:border-rose-700 hover:text-rose-300"
+                                >
+                                  Remove
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className={pdfLayout === "grid" ? "grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" : "grid grid-cols-1 gap-4"}>
+                    {pdfDocuments.map((document) => (
+                      <article
+                        key={document.id}
+                        className="overflow-hidden rounded-2xl border border-slate-800 bg-[#121827] shadow-xl"
+                      >
+                        <div className="flex items-start justify-between gap-3 border-b border-slate-800 p-3">
+                          <div className="min-w-0">
+                            <h3 className="truncate text-xs font-bold normal-case text-white" title={document.name}>
+                              {document.name}
+                            </h3>
+                            <p className="mt-1 text-[10px] normal-case text-slate-500">
+                              {formatPdfSize(document.size)} · {document.uploadedAt}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => removePdfDocument(document.id)}
+                            className="shrink-0 rounded-md border border-slate-700 px-2 py-1 text-[10px] font-bold text-slate-300 hover:border-rose-700 hover:text-rose-300"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                        <iframe
+                          src={document.url}
+                          title={document.name}
+                          className={pdfLayout === "grid" ? "h-72 w-full bg-white" : "h-[420px] w-full bg-white"}
+                        />
+                        <a
+                          href={document.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block border-t border-slate-800 px-3 py-2 text-center text-xs font-bold text-blue-400 hover:bg-slate-800/50"
+                        >
+                          Open in new tab
+                        </a>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
         {activeTab === "transportation_rent" && (
-          <TransportationRentPanel mode={isInventoryViewer ? "add-only" : "viewer"} />
+          <TransportationRentPanel mode="viewer" />
         )}
       </div>
     </div>

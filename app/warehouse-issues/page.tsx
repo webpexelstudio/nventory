@@ -357,7 +357,7 @@ export default function WarehousePortalPage() {
       const uniqueTypes = Array.from(
         new Set([
           ...savedComponentTypes,
-          ...(bomTypesData ?? []).map((item: any) => item.component_type).filter(Boolean),
+          ...(bomTypesData ?? []).map((item: { component_type?: string | null }) => item.component_type).filter((type): type is string => Boolean(type)),
           "master_carton",
         ])
       );
@@ -479,12 +479,15 @@ export default function WarehousePortalPage() {
     }
   };
 
-  const exportExcel = (data: any[], fileName: string) => {
-    const exportData = data.map((row) =>
-      typeof row.component_type === "string"
-        ? { ...row, component_type: row.component_type.toUpperCase() }
-        : row
-    );
+  type ExportRow = Record<string, unknown>;
+
+  const exportExcel = (data: object[], fileName: string) => {
+    const exportData = data.map((row) => {
+      const exportRow = row as ExportRow;
+      return typeof exportRow.component_type === "string"
+        ? { ...exportRow, component_type: exportRow.component_type.toUpperCase() }
+        : exportRow;
+    });
     const partyKey = Object.keys(exportData[0] ?? {}).find((key) =>
       ["party", "party name", "party_name"].includes(key.toLowerCase().replace(/_/g, " ").trim())
     );
@@ -502,7 +505,7 @@ export default function WarehousePortalPage() {
   const exportPDF = (
     title: string,
     headers: string[],
-    body: any[][],
+    body: Array<Array<string | number | boolean | null>>,
     orientation: "portrait" | "landscape" = "portrait"
   ) => {
     const doc = new jsPDF({ orientation });
@@ -571,8 +574,8 @@ export default function WarehousePortalPage() {
       alert("Batch Dispatched Successfully and Stock OUT logged!");
       setDispatchModalReq(null);
       fetchWarehouseAndMasterData();
-    } catch (err: any) {
-      alert("Dispatch Error: " + err.message);
+    } catch (err: unknown) {
+      alert("Dispatch Error: " + (err instanceof Error ? err.message : String(err)));
     } finally {
       setLoading(false);
     }
@@ -1439,7 +1442,7 @@ export default function WarehousePortalPage() {
                             )}
                             <button
                               onClick={() => {
-                                let fixedReq = req;
+                                const fixedReq = req;
                                 if (!fixedReq.components || fixedReq.components.length === 0) {
                                   const q = fixedReq.pcs_requested || 1000;
                                   fixedReq.components = [

@@ -1,8 +1,9 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --background: #f1f5f9;
+  --foreground: #0f172a;
 }
 
 @theme inline {
@@ -12,15 +13,71 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+[class~="bg-[#0b0f19]"] {
+  background-color: #f1f5f9;
+}
+
+[class~="bg-[#121827]"] {
+  background-color: #ffffff;
+}
+
+[class~="bg-slate-950"],
+[class~="bg-slate-950/90"],
+[class~="bg-slate-950/80"] {
+  background-color: #ffffff;
+}
+
+[class~="bg-slate-900"],
+[class~="bg-slate-900/80"],
+[class~="bg-slate-800/60"],
+[class~="bg-slate-800/50"],
+[class~="bg-slate-800/40"],
+[class~="bg-slate-800/30"] {
+  background-color: #f1f5f9;
+}
+
+[class~="bg-slate-800"] {
+  background-color: #e2e8f0;
+}
+
+[class~="bg-slate-700"] {
+  background-color: #cbd5e1;
+}
+
+[class~="text-slate-100"] {
+  color: #0f172a;
+}
+
+[class~="text-slate-200"] {
+  color: #1e293b;
+}
+
+[class~="text-slate-300"] {
+  color: #334155;
+}
+
+[class~="text-slate-400"] {
+  color: #475569;
+}
+
+[class~="text-white"]:not([class*="bg-blue-"]):not([class*="bg-cyan-"]):not([class*="bg-emerald-"]):not([class*="bg-green-"]):not([class*="bg-rose-"]):not([class*="bg-red-"]):not([class*="bg-amber-"]):not([class*="bg-orange-"]):not([class*="bg-indigo-"]):not([class*="bg-violet-"]):not([class*="bg-purple-"]):not([class*="bg-sky-"]):not([class*="bg-teal-"]):not([class*="bg-fuchsia-"]):not([class*="bg-yellow-"]) {
+  color: #0f172a;
+}
+
+[class~="border-slate-800"],
+[class~="border-slate-700"],
+[class~="divide-slate-800"] {
+  border-color: #dbe3ee;
+}
+
+[class~="hover:bg-slate-800"]:hover,
+[class~="hover:bg-slate-800/50"]:hover,
+[class~="hover:bg-slate-700"]:hover {
+  background-color: #e2e8f0;
 }

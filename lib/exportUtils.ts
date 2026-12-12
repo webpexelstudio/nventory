@@ -1,9 +1,12 @@
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import * as XLSX from "xlsx";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+
+type ExportCell = string | number | boolean | null;
+type ExportRow = Record<string, ExportCell>;
 
 // 1. Export to Excel Sheet (.xlsx)
-export const exportToExcel = (data: any[], fileName: string) => {
+export const exportToExcel = (data: ExportRow[], fileName: string) => {
   const worksheet = XLSX.utils.json_to_sheet(data);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'DataReport');
@@ -11,7 +14,7 @@ export const exportToExcel = (data: any[], fileName: string) => {
 };
 
 // 2. Export to PDF (.pdf)
-export const exportToPDF = (headers: string[], rows: any[][], title: string) => {
+export const exportToPDF = (headers: string[], rows: ExportCell[][], title: string) => {
   const doc = new jsPDF();
   doc.text(title, 14, 15);
   autoTable(doc, {

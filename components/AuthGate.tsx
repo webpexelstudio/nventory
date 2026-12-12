@@ -32,7 +32,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 const routePermissions: Record<string, AppRole[]> = {
   "/admin": ["admin"],
   "/warehouse-issues": ["admin", "warehouse"],
-  "/inventory-viewer": ["admin", "warehouse", "inventory_viewer"],
+  "/inventory-viewer": ["admin", "inventory_viewer"],
   "/transportation-rent": ["admin", "transport", "transport_filling_requester"],
   "/filling": ["admin", "filling", "warehouse"],
   "/filling-returns": ["admin", "filling", "warehouse", "client"],
@@ -42,7 +42,7 @@ const routePermissions: Record<string, AppRole[]> = {
 
 const roleHome: Record<AppRole, string> = {
   admin: "/admin",
-  warehouse: "/inventory-viewer",
+  warehouse: "/warehouse-issues",
   inventory_viewer: "/inventory-viewer",
   filling: "/filling",
   transport: "/transportation-rent",
@@ -78,6 +78,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
   const [loginError, setLoginError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const profileRequestId = useRef(0);
+  const profileUserId = useRef<string | null>(null);
 
   const loadProfile = useCallback(async (userId: string) => {
     const requestId = ++profileRequestId.current;
@@ -102,10 +103,16 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
-      profileRequestId.current += 1;
       const currentUser = session?.user ?? null;
+      if (event === "TOKEN_REFRESHED" && currentUser?.id === profileUserId.current) {
+        setUser(currentUser);
+        return;
+      }
+
+      profileRequestId.current += 1;
+      profileUserId.current = currentUser?.id ?? null;
       setUser(currentUser);
       setProfile(null);
       setProfileError("");
@@ -125,6 +132,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
         setProfileError(`Could not verify your session: ${error.message}`);
       }
       setUser(data.user);
+      profileUserId.current = data.user?.id ?? null;
       setProfileLoading(Boolean(data.user));
       setReady(true);
       if (data.user) void loadProfile(data.user.id);
