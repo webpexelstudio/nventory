@@ -62,6 +62,15 @@ interface PdfDocument {
   uploadedAt: string;
 }
 
+interface PdfTableData {
+  columns: string[];
+  rows: Record<string, string>[];
+  filters: Record<string, string>;
+  reportTitle: string | null;
+  brandName: string | null;
+  reportDetails: Record<string, string>;
+}
+
 type ExportCell = string | number | null;
 type ExportRow = Record<string, ExportCell>;
 
@@ -73,6 +82,8 @@ export default function WarehouseStaffPortal() {
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfUploading, setPdfUploading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(true);
+  const [pdfTables, setPdfTables] = useState<Record<string, PdfTableData>>({});
+  const [pdfParsingDocumentId, setPdfParsingDocumentId] = useState<string | null>(null);
 
   // Master Data
   const [partiesList, setPartiesList] = useState<Party[]>([]);
@@ -229,19 +240,20 @@ export default function WarehouseStaffPortal() {
     if (selectedFiles.length === 0) return;
 
     const rejectedNames: string[] = [];
+    const parseErrors: string[] = [];
     setPdfUploading(true);
 
     try {
       for (const file of selectedFiles) {
-      const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
-      if (!isPdf) {
-        rejectedNames.push(file.name);
-        continue;
-      }
-      if (file.size > 25 * 1024 * 1024) {
-        rejectedNames.push(`${file.name} (over 25 MB)`);
-        continue;
-      }
+        const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+        if (!isPdf) {
+          rejectedNames.push(file.name);
+          continue;
+        }
+        if (file.size > 25 * 1024 * 1024) {
+          rejectedNames.push(`${file.name} (over 25 MB)`);
+          continue;
+        }
 
         const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
         const storagePath = `${user?.id ?? "unknown"}/${crypto.randomUUID()}/${safeName}`;
@@ -253,7 +265,7 @@ export default function WarehouseStaffPortal() {
           });
         if (uploadError) throw uploadError;
 
-        const { error: metadataError } = await supabase
+        const { data: metadata, error: metadataError } = await supabase
           .from("pdf_documents")
           .insert({
             file_name: file.name,
@@ -261,10 +273,28 @@ export default function WarehouseStaffPortal() {
             mime_type: "application/pdf",
             file_size: file.size,
             uploaded_by: user?.id,
-          });
+          })
+          .select("id")
+          .single();
         if (metadataError) {
           await supabase.storage.from("pdf_documents").remove([storagePath]);
           throw metadataError;
+        }
+
+        if (metadata) {
+          setPdfParsingDocumentId(metadata.id);
+          try {
+            const table = await parsePdfTable(await file.arrayBuffer());
+            setPdfTables((current) => ({ ...current, [metadata.id]: table }));
+          } catch (error: unknown) {
+            parseErrors.push(
+              `${file.name} uploaded, but its table could not be extracted: ${
+                error instanceof Error ? error.message : String(error)
+              }`
+            );
+          } finally {
+            setPdfParsingDocumentId(null);
+          }
         }
       }
       await fetchPdfDocuments();
@@ -272,10 +302,13 @@ export default function WarehouseStaffPortal() {
       setPdfError(error instanceof Error ? error.message : String(error));
     } finally {
       setPdfUploading(false);
-      if (rejectedNames.length > 0) {
+      if (rejectedNames.length > 0 || parseErrors.length > 0) {
         setPdfError((current) => [
           current,
-          `Skipped invalid or oversized files: ${rejectedNames.join(", ")}`,
+          rejectedNames.length > 0
+            ? `Skipped invalid or oversized files: ${rejectedNames.join(", ")}`
+            : "",
+          ...parseErrors,
         ].filter(Boolean).join(" "));
       }
       event.target.value = "";
@@ -305,6 +338,11 @@ export default function WarehouseStaffPortal() {
     }
 
     setPdfDocuments((current) => current.filter((document) => document.id !== documentId));
+    setPdfTables((current) => {
+      const tables = { ...current };
+      delete tables[documentId];
+      return tables;
+    });
   };
 
   const clearPdfDocuments = async () => {
@@ -331,12 +369,329 @@ export default function WarehouseStaffPortal() {
     }
 
     setPdfDocuments([]);
+    setPdfTables({});
   };
 
   const formatPdfSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const parsePdfTable = async (fileData: ArrayBuffer): Promise<PdfTableData> => {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+      "pdfjs-dist/legacy/build/pdf.worker.min.mjs",
+      import.meta.url
+    ).toString();
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(fileData.slice(0)) }).promise;
+    const extractedRows: string[][] = [];
+
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      const textContent = await page.getTextContent();
+      let positionedItems = textContent.items.flatMap((item) => {
+        if (!("str" in item) || !item.str.trim()) return [];
+        return [{
+          text: item.str.trim(),
+          x: item.transform[4],
+          y: item.transform[5],
+          width: item.width,
+        }];
+      });
+
+      if (positionedItems.map((item) => item.text).join("").replace(/\s/g, "").length < 30) {
+        const viewport = page.getViewport({ scale: 2 });
+        const canvas = window.document.createElement("canvas");
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const context = canvas.getContext("2d");
+        if (context) {
+          await page.render({ canvas, canvasContext: context, viewport }).promise;
+          const { createWorker } = await import("tesseract.js");
+          const worker = await createWorker(["eng", "urd"]);
+          try {
+            const result = await worker.recognize(canvas);
+            const words = result.data.blocks?.flatMap((block) =>
+              block.paragraphs.flatMap((paragraph) =>
+                paragraph.lines.flatMap((line) => line.words)
+              )
+            ) ?? [];
+            positionedItems = words
+              .filter((word) => word.text.trim() && word.confidence >= 25)
+              .map((word) => ({
+                text: word.text.trim(),
+                x: word.bbox.x0 / 2,
+                y: -word.bbox.y0 / 2,
+                width: (word.bbox.x1 - word.bbox.x0) / 2,
+              }));
+          } finally {
+            await worker.terminate();
+          }
+        }
+      }
+
+      const lines: Array<{ y: number; items: typeof positionedItems }> = [];
+      positionedItems
+        .sort((first, second) => second.y - first.y || first.x - second.x)
+        .forEach((item) => {
+          let line = lines.find((candidate) => Math.abs(candidate.y - item.y) <= 4);
+          if (!line) {
+            line = { y: item.y, items: [] };
+            lines.push(line);
+          }
+          line.items.push(item);
+        });
+
+      lines.sort((first, second) => second.y - first.y).forEach((line) => {
+        const cells: string[] = [];
+        let currentCell = "";
+        let previousRight = Number.NEGATIVE_INFINITY;
+
+        line.items.sort((first, second) => first.x - second.x).forEach((item) => {
+          const gap = item.x - previousRight;
+          if (currentCell && gap > 18) {
+            cells.push(currentCell.trim());
+            currentCell = "";
+          } else if (currentCell) {
+            currentCell += " ";
+          }
+          currentCell += item.text;
+          previousRight = item.x + item.width;
+        });
+
+        if (currentCell.trim()) cells.push(currentCell.trim());
+        if (cells.some(Boolean)) extractedRows.push(cells);
+      });
+    }
+
+    if (extractedRows.length === 0) {
+      throw new Error("No readable text or table rows were found in this PDF.");
+    }
+
+    const headerSearchRows = extractedRows.slice(0, 20);
+    const headerIndex = headerSearchRows.reduce(
+      (bestIndex, row, index, rows) =>
+        row.length > (rows[bestIndex]?.length ?? 0) ? index : bestIndex,
+      0
+    );
+    const headerCells = extractedRows[headerIndex];
+    const columnCount = Math.max(headerCells.length, ...extractedRows.map((row) => row.length));
+    const columns = Array.from({ length: columnCount }, (_, index) => {
+      const label = headerCells[index]?.trim() || `Column ${index + 1}`;
+      const duplicateCount = headerCells.slice(0, index).filter((header) => header === label).length;
+      return duplicateCount ? `${label} ${duplicateCount + 1}` : label;
+    });
+    const normalizedHeaders = headerCells.map((cell) => cell.toLowerCase().trim());
+    const rows = extractedRows.slice(headerIndex + 1).flatMap((cells) => {
+      if (cells.every((cell) => !cell.trim())) return [];
+      if (
+        cells.length === normalizedHeaders.length &&
+        cells.every((cell, index) => cell.toLowerCase().trim() === normalizedHeaders[index])
+      ) {
+        return [];
+      }
+      const values = Array.from({ length: columns.length }, (_, index) =>
+        cells[index]?.trim() ?? ""
+      );
+      if (cells.length > columns.length) {
+        values[columns.length - 1] = [values[columns.length - 1], ...cells.slice(columns.length)]
+          .filter(Boolean)
+          .join(" ");
+      }
+      return [Object.fromEntries(columns.map((column, index) => [column, values[index]]))];
+    });
+
+    const reportFieldLabels = [
+      "Assembly Product",
+      "Warehouse",
+      "Quantity To Produce",
+      "Nigehban Group",
+      "Number",
+      "Date",
+      "Due Date",
+      "Reference",
+      "DEPARTMENT",
+    ];
+    const reportDetails: Record<string, string> = {};
+    extractedRows.forEach((cells) => {
+      cells.forEach((cell, index) => {
+        const label = reportFieldLabels.find((candidate) => {
+          const normalizedCell = cell.toLowerCase().trim();
+          const normalizedLabel = candidate.toLowerCase();
+          return normalizedCell === normalizedLabel ||
+            normalizedCell.startsWith(`${normalizedLabel}:`) ||
+            normalizedCell.startsWith(`${normalizedLabel} :`) ||
+            normalizedCell.startsWith(`${normalizedLabel} `);
+        });
+        if (!label || reportDetails[label]) return;
+
+        const inlineValue = cell
+          .slice(label.length)
+          .replace(/^\s*:?\s*/, "")
+          .trim();
+        const nextCell = cells[index + 1]?.trim() ?? "";
+        const nextCellIsLabel = reportFieldLabels.some((candidate) => {
+          const normalizedNext = nextCell.toLowerCase();
+          const normalizedLabel = candidate.toLowerCase();
+          return normalizedNext === `${normalizedLabel}:` ||
+            normalizedNext === normalizedLabel ||
+            normalizedNext.startsWith(`${normalizedLabel}:`);
+        });
+        const value = inlineValue || (nextCellIsLabel ? "" : nextCell);
+        if (value) {
+          reportDetails[label] = value;
+        }
+      });
+    });
+
+    const extractedText = extractedRows.flat().join(" ");
+    const reportTitle = /material\s+issuance\s+list/i.test(extractedText)
+      ? "Material Issuance List"
+      : null;
+    const brandName = /nigehban/i.test(extractedText) ? "Nigehban" : null;
+
+    return { columns, rows, filters: {}, reportTitle, brandName, reportDetails };
+  };
+
+  const convertPdfToTable = async (pdfDocument: PdfDocument) => {
+    setPdfError(null);
+    setPdfParsingDocumentId(pdfDocument.id);
+    try {
+      const response = await fetch(pdfDocument.url);
+      if (!response.ok) throw new Error(`Could not read PDF (${response.status})`);
+      const table = await parsePdfTable(await response.arrayBuffer());
+      setPdfTables((current) => ({ ...current, [pdfDocument.id]: table }));
+    } catch (error: unknown) {
+      setPdfError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPdfParsingDocumentId(null);
+    }
+  };
+
+  const getFilteredPdfRows = (table: PdfTableData) =>
+    table.rows.filter((row) =>
+      table.columns.every((column) =>
+        (row[column] ?? "").toLowerCase().includes((table.filters[column] ?? "").toLowerCase().trim())
+      )
+    );
+
+  const updatePdfCell = (
+    documentId: string,
+    rowIndex: number,
+    column: string,
+    value: string
+  ) => {
+    setPdfTables((current) => {
+      const table = current[documentId];
+      if (!table) return current;
+      const rows = table.rows.map((row, index) =>
+        index === rowIndex ? { ...row, [column]: value } : row
+      );
+      return { ...current, [documentId]: { ...table, rows } };
+    });
+  };
+
+  const updatePdfFilter = (documentId: string, column: string, value: string) => {
+    setPdfTables((current) => {
+      const table = current[documentId];
+      if (!table) return current;
+      return {
+        ...current,
+        [documentId]: {
+          ...table,
+          filters: { ...table.filters, [column]: value },
+        },
+      };
+    });
+  };
+
+  const downloadFilteredPdf = (pdfDocument: PdfDocument, table: PdfTableData) => {
+    const filteredRows = getFilteredPdfRows(table);
+    if (filteredRows.length === 0) {
+      setPdfError("No rows match the current filters, so there is nothing to download.");
+      return;
+    }
+
+    setPdfError(null);
+    const pdf = new jsPDF({ orientation: "landscape" });
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const margin = 14;
+    const warehouseColumn = table.columns.find((column) => column.toLowerCase().includes("warehouse"));
+    const filteredWarehouses = warehouseColumn
+      ? Array.from(new Set(
+          filteredRows
+            .map((row) => row[warehouseColumn]?.trim())
+            .filter((warehouse): warehouse is string => Boolean(warehouse))
+        ))
+      : [];
+    const warehouseFilter = warehouseColumn
+      ? table.filters[warehouseColumn]?.trim() ?? ""
+      : "";
+    const warehouseValue = warehouseFilter
+      ? filteredWarehouses.join(", ") || warehouseFilter
+      : filteredWarehouses.join(", ") || table.reportDetails.Warehouse || "All Warehouses";
+    const details: Record<string, string> = {
+      ...table.reportDetails,
+      Warehouse: warehouseValue,
+    };
+    const leftFields = [
+      ["Assembly Product", details["Assembly Product"]],
+      ["Warehouse", details.Warehouse],
+      ["Quantity To Produce", details["Quantity To Produce"]],
+      ["Nigehban Group", details["Nigehban Group"]],
+    ].filter((field): field is [string, string] => Boolean(field[1]));
+    const rightFields = [
+      ["Number", details.Number],
+      ["Date", details.Date],
+      ["Due Date", details["Due Date"]],
+      ["Reference", details.Reference],
+      ["DEPARTMENT", details.DEPARTMENT],
+    ].filter((field): field is [string, string] => Boolean(field[1]));
+
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(18);
+    pdf.text(table.brandName ?? "Nigehban", margin, 21);
+    pdf.text(table.reportTitle ?? "Material Issuance List", pageWidth - margin, 21, { align: "right" });
+    pdf.setLineWidth(0.7);
+    pdf.line(margin, 28, pageWidth - margin, 28);
+
+    const detailY = 44;
+    const detailRowHeight = 8;
+    const drawFields = (fields: [string, string][], labelX: number, valueX: number) => {
+      fields.forEach(([label, value], index) => {
+        const y = detailY + index * detailRowHeight;
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(10);
+        pdf.text(`${label}:`, labelX, y);
+        pdf.setFont("helvetica", "normal");
+        pdf.text(value, valueX, y, { maxWidth: pageWidth - valueX - margin });
+      });
+    };
+    drawFields(leftFields, margin + 2, 64);
+    drawFields(rightFields, pageWidth / 2 + 2, pageWidth / 2 + 42);
+
+    const inputsHeadingY =
+      detailY + Math.max(leftFields.length, rightFields.length, 1) * detailRowHeight + 20;
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(14);
+    pdf.text("Inputs (Consumption)", margin, inputsHeadingY);
+    autoTable(pdf, {
+      startY: inputsHeadingY + 10,
+      margin: { left: margin, right: margin },
+      head: [table.columns],
+      body: filteredRows.map((row) => table.columns.map((column) => row[column] ?? "")),
+      theme: "plain",
+      styles: { fontSize: 9, cellPadding: 2, textColor: [25, 25, 25], lineColor: [180, 180, 180] },
+      headStyles: {
+        fillColor: [255, 255, 255],
+        textColor: [0, 0, 0],
+        fontStyle: "bold",
+        lineColor: [0, 0, 0],
+        lineWidth: 0.5,
+      },
+    });
+    pdf.save(`${pdfDocument.name.replace(/\.pdf$/i, "")}_filtered.pdf`);
   };
 
   const downloadPdfJson = () => {
@@ -1172,7 +1527,7 @@ export default function WarehouseStaffPortal() {
                 <div>
                   <h2 className="text-sm font-bold text-white sm:text-md">PDF Documents</h2>
                   <p className="mt-1 text-xs normal-case text-slate-400">
-                    Select PDF files to preview them in a grid or list.
+                    Upload a PDF to extract an editable table, filter each column, and download the filtered rows as a PDF.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1185,7 +1540,7 @@ export default function WarehouseStaffPortal() {
                       onChange={handlePdfUpload}
                       className="hidden"
                     />
-                    {pdfUploading ? "Uploading..." : "+ Upload PDF"}
+                    {pdfParsingDocumentId ? "Extracting table..." : pdfUploading ? "Uploading..." : "+ Upload PDF"}
                   </label>
                   {pdfDocuments.length > 0 && (
                     <>
@@ -1223,7 +1578,7 @@ export default function WarehouseStaffPortal() {
               <div className="rounded-2xl border border-dashed border-slate-700 bg-[#121827]/50 px-6 py-16 text-center">
                 <div className="text-4xl">📄</div>
                 <p className="mt-3 text-sm font-bold text-slate-300">No PDF files uploaded</p>
-                <p className="mt-1 text-xs normal-case text-slate-500">Upload one or more PDF documents to view them here.</p>
+                <p className="mt-1 text-xs normal-case text-slate-500">Upload a PDF to extract its rows into an editable, filterable table.</p>
               </div>
             ) : (
               <>
@@ -1304,6 +1659,14 @@ export default function WarehouseStaffPortal() {
                                 </a>
                                 <button
                                   type="button"
+                                  onClick={() => void convertPdfToTable(document)}
+                                  disabled={pdfParsingDocumentId === document.id}
+                                  className="rounded-md border border-emerald-700/60 px-2 py-1 text-[10px] font-bold text-emerald-400 hover:bg-emerald-950/40 disabled:cursor-wait disabled:opacity-60"
+                                >
+                                  {pdfParsingDocumentId === document.id ? "Extracting..." : "Editable table"}
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => removePdfDocument(document.id)}
                                   className="rounded-md border border-slate-700 px-2 py-1 text-[10px] font-bold text-slate-300 hover:border-rose-700 hover:text-rose-300"
                                 >
@@ -1332,13 +1695,23 @@ export default function WarehouseStaffPortal() {
                               {formatPdfSize(document.size)} · {document.uploadedAt}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => removePdfDocument(document.id)}
-                            className="shrink-0 rounded-md border border-slate-700 px-2 py-1 text-[10px] font-bold text-slate-300 hover:border-rose-700 hover:text-rose-300"
-                          >
-                            Remove
-                          </button>
+                            <div className="flex shrink-0 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void convertPdfToTable(document)}
+                                disabled={pdfParsingDocumentId === document.id}
+                                className="rounded-md border border-emerald-700/60 px-2 py-1 text-[10px] font-bold text-emerald-400 hover:bg-emerald-950/40 disabled:cursor-wait disabled:opacity-60"
+                              >
+                                {pdfParsingDocumentId === document.id ? "Extracting..." : "Editable table"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removePdfDocument(document.id)}
+                                className="rounded-md border border-slate-700 px-2 py-1 text-[10px] font-bold text-slate-300 hover:border-rose-700 hover:text-rose-300"
+                              >
+                                Remove
+                              </button>
+                            </div>
                         </div>
                         <iframe
                           src={document.url}
@@ -1355,6 +1728,102 @@ export default function WarehouseStaffPortal() {
                         </a>
                       </article>
                     ))}
+                  </div>
+                )}
+                {pdfDocuments.some((document) => pdfTables[document.id]) && (
+                  <div className="space-y-4">
+                    {pdfDocuments.map((document) => {
+                      const table = pdfTables[document.id];
+                      if (!table) return null;
+                      const visibleRows = table.rows
+                        .map((row, rowIndex) => ({ row, rowIndex }))
+                        .filter(({ row }) =>
+                          table.columns.every((column) =>
+                            (row[column] ?? "").toLowerCase().includes(
+                              (table.filters[column] ?? "").toLowerCase().trim()
+                            )
+                          )
+                        );
+
+                      return (
+                        <section
+                          key={`table-${document.id}`}
+                          className="overflow-hidden rounded-2xl border border-slate-800 bg-[#121827] shadow-xl"
+                        >
+                          <div className="flex flex-col gap-3 border-b border-slate-800 p-4 sm:flex-row sm:items-center sm:justify-between">
+                            <div>
+                              <h3 className="text-xs font-bold normal-case text-white">Editable PDF table</h3>
+                              <p className="mt-1 truncate text-[10px] normal-case text-slate-500" title={document.name}>
+                                {document.name} · showing {visibleRows.length} of {table.rows.length} rows
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => downloadFilteredPdf(document, table)}
+                              disabled={visibleRows.length === 0}
+                              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              Download filtered PDF
+                            </button>
+                          </div>
+                          <div className="max-h-[70vh] overflow-auto">
+                            <table className="min-w-full text-left text-xs text-slate-300">
+                              <thead className="sticky top-0 z-10 bg-[#0b0f19] text-slate-300">
+                                <tr>
+                                  {table.columns.map((column) => (
+                                    <th key={column} className="min-w-40 border-b border-slate-700 p-3 font-semibold">
+                                      {column}
+                                    </th>
+                                  ))}
+                                </tr>
+                                <tr>
+                                  {table.columns.map((column) => (
+                                    <th key={`filter-${column}`} className="border-b border-slate-700 p-2">
+                                      <input
+                                        type="search"
+                                        aria-label={`Filter ${column}`}
+                                        placeholder={`Filter ${column}`}
+                                        value={table.filters[column] ?? ""}
+                                        onChange={(event) =>
+                                          updatePdfFilter(document.id, column, event.target.value)
+                                        }
+                                        className="w-full rounded-md border border-slate-700 bg-[#121827] px-2 py-1.5 text-[11px] font-normal normal-case text-white placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
+                                      />
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800">
+                                {visibleRows.map(({ row, rowIndex }) => (
+                                  <tr key={`${document.id}-row-${rowIndex}`} className="hover:bg-slate-800/40">
+                                    {table.columns.map((column) => (
+                                      <td key={`${rowIndex}-${column}`} className="min-w-40 p-2">
+                                        <input
+                                          type="text"
+                                          aria-label={`${column}, row ${rowIndex + 1}`}
+                                          value={row[column] ?? ""}
+                                          onChange={(event) =>
+                                            updatePdfCell(document.id, rowIndex, column, event.target.value)
+                                          }
+                                          className="w-full rounded border border-transparent bg-transparent px-1 py-1 text-xs normal-case text-slate-200 focus:border-emerald-600 focus:bg-[#0b0f19] focus:outline-none"
+                                        />
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                                {visibleRows.length === 0 && (
+                                  <tr>
+                                    <td colSpan={table.columns.length} className="p-8 text-center normal-case text-slate-500">
+                                      No rows match these filters.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </section>
+                      );
+                    })}
                   </div>
                 )}
               </>

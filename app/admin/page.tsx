@@ -1752,7 +1752,7 @@ export default function AdminPage() {
                 <h2 className="text-md font-semibold text-slate-200 flex items-center gap-2">
                   <span className="bg-amber-600 text-white rounded-full w-5 h-5 flex items-center justify-center text-xs">3</span> Setup Product Assembling & Items (Gram Weight)
                 </h2>
-                <button type="button" onClick={() => setShowAddTypeModal(true)} className="text-xs bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30 px-3 py-2 rounded-lg transition w-fit">+ Add Component Option</button>
+                <button type="button" onClick={() => setShowAddTypeModal(true)} className="text-xs bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-3 py-2 rounded-lg transition w-fit">+ Add Component Option</button>
               </div>
 
               <div className="bg-[#0b0f19] p-3 rounded-lg border border-slate-800 space-y-2">
@@ -1763,28 +1763,28 @@ export default function AdminPage() {
                 )}
                 <div className="flex flex-wrap gap-2">
                   {savedComponentTypes.map((type) => (
-                    <span key={type} className="bg-slate-800 text-amber-300 border border-slate-700 px-2.5 py-1 rounded-md text-xs flex items-center gap-2 uppercase">
+                    <span key={type} className="bg-amber-50 text-amber-900 border border-amber-200 px-2.5 py-1 rounded-md text-xs flex items-center gap-2 uppercase">
                       {formatComponentTypeLabel(type)}
-                      <button type="button" onClick={() => handleDeleteComponentTypeOption(type)} disabled={loading} aria-label={`Remove ${formatComponentTypeLabel(type)} component option`} className="text-rose-400 hover:text-rose-200 font-bold ml-1">×</button>
+                      <button type="button" onClick={() => handleDeleteComponentTypeOption(type)} disabled={loading} aria-label={`Remove ${formatComponentTypeLabel(type)} component option`} className="text-rose-600 hover:text-rose-800 font-bold ml-1">×</button>
                     </span>
                   ))}
                 </div>
                 <div className="flex items-center justify-between gap-3 pt-2">
                   <span className="text-[11px] text-slate-400 font-semibold uppercase">Available Component Types:</span>
-                  <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.14em] text-amber-200">
+                  <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.14em] text-amber-800">
                     {selectedBomWarehouseLabel}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {componentTypes.map((type) => (
-                    <span key={type} className="bg-slate-800/60 text-slate-300 border border-slate-700 px-2.5 py-1 rounded-md text-xs flex items-center gap-2 uppercase">
+                    <span key={type} className="bg-slate-100 text-slate-700 border border-slate-200 px-2.5 py-1 rounded-md text-xs flex items-center gap-2 uppercase">
                       {formatComponentTypeLabel(type)}
                       <button
                         type="button"
                         onClick={() => handleDeleteComponentTypeOption(type)}
                         disabled={loading}
                         aria-label={`Remove ${formatComponentTypeLabel(type)} component`}
-                        className="text-rose-400 hover:text-rose-200 font-bold"
+                        className="text-rose-600 hover:text-rose-800 font-bold"
                       >
                         ×
                       </button>
@@ -1810,10 +1810,10 @@ export default function AdminPage() {
                 </div>
               </div>
 
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2">
-                <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.18em] text-emerald-300">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+                <div className="flex items-center justify-between gap-3 text-[11px] uppercase tracking-[0.18em] text-emerald-800">
                   <span>Warehouse / Source Party</span>
-                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200">{selectedBomWarehouseLabel}</span>
+                  <span className="rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-800">{selectedBomWarehouseLabel}</span>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-300">
                   Components and carton values for this product will follow the selected party source, and the same warehouse flow will stay linked to {selectedBomWarehouseLabel}.
@@ -1893,7 +1893,7 @@ export default function AdminPage() {
                     </div>
                     <div className="flex-1 w-full">
                       <label className="block text-[10px] text-slate-500 mb-1">Weight for 10 Pcs (Grams)</label>
-                      <input type="number" step="0.01" value={row.weight_10_pcs_grams} onChange={(e) => handleRowChange(index, "weight_10_pcs_grams", e.target.value)} placeholder="e.g. 122" className="w-full bg-[#121827] border border-amber-500/50 rounded-lg px-2 py-1.5 text-xs text-amber-400 font-mono" required />
+                      <input type="number" step="0.01" value={row.weight_10_pcs_grams} onChange={(e) => handleRowChange(index, "weight_10_pcs_grams", e.target.value)} placeholder="e.g. 122" className="w-full bg-[#121827] border border-amber-300 rounded-lg px-2 py-1.5 text-xs text-amber-900 placeholder:text-amber-700 font-mono" required />
                     </div>
                   </div>
                 ))}
