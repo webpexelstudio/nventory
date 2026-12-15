@@ -807,7 +807,7 @@ export default function WarehouseStaffPortal() {
     }
 
     setPdfError(null);
-    const pdf = new jsPDF({ orientation: "landscape" });
+    const pdf = new jsPDF({ orientation: "landscape", format: "a4" });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const margin = 14;
     const warehouseColumn = table.columns.find((column) => column.toLowerCase().includes("warehouse"));

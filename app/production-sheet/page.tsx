@@ -45,6 +45,7 @@ interface ProductionProduct {
 interface ProductionRow {
   incharge_name: string;
   room_number?: number | null;
+  room_name?: string | null;
   party_id?: string | null;
   party_name?: string;
   product_id?: string | null;
@@ -126,6 +127,9 @@ const rowCartons = (row: ProductionRow) => {
   return piecesPerCarton > 0 ? rowTotal(row) / piecesPerCarton : null;
 };
 
+const productionRowRoomName = (row: ProductionRow, defaultRoom: string) =>
+  row.room_name?.trim() || (row.room_number != null ? `Room ${row.room_number}` : defaultRoom);
+
 const formatCartons = (cartons: number) =>
   Number(cartons.toFixed(2)).toLocaleString(undefined, { maximumFractionDigits: 2 });
 
@@ -180,7 +184,7 @@ const reportShareText = (report: ProductionSheet) => {
       .join(" | ");
     const cartons = rowCartons(row);
     const details = [
-      row.room_number ? `Room: ${row.room_number}` : "",
+      `Room: ${productionRowRoomName(row, report.room_name)}`,
       row.party_name ? `Party: ${row.party_name}` : "",
       row.incharge_name ? `Incharge: ${row.incharge_name}` : "",
       row.batch_no ? `Batch: ${row.batch_no}` : "",
@@ -244,6 +248,12 @@ export default function ProductionSheetPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [newOptionType, setNewOptionType] = useState<OptionType>("room");
   const [newOptionName, setNewOptionName] = useState("");
+  const [masterEntry, setMasterEntry] = useState<{
+    type: "room" | "party" | "product";
+    rowIndex: number;
+    name: string;
+  } | null>(null);
+  const [savingMasterEntry, setSavingMasterEntry] = useState(false);
   const [viewingReport, setViewingReport] = useState<ProductionSheet | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -479,6 +489,7 @@ export default function ProductionSheetPage() {
     setProductionIncharge("");
     setDailyTarget("");
     setRows([emptyRow()]);
+    setMasterEntry(null);
   };
 
   const updateRow = (index: number, update: Partial<ProductionRow>) => {
@@ -487,10 +498,141 @@ export default function ProductionSheetPage() {
     ));
   };
 
+  const saveMasterEntry = async () => {
+    if (!masterEntry || savingMasterEntry) return;
+    const name = masterEntry.name.trim();
+    if (!name) {
+      setError(`Enter a ${masterEntry.type} name first.`);
+      return;
+    }
+
+    setError(null);
+    setSavingMasterEntry(true);
+    try {
+      if (masterEntry.type === "room") {
+        const existingRoom = options.find((option) =>
+          option.option_type === "room" &&
+          option.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
+        );
+        if (existingRoom) {
+          updateRow(masterEntry.rowIndex, {
+            room_name: existingRoom.name,
+            incharge_name: existingRoom.assigned_incharge || "",
+          });
+          setNotice(`Existing room "${existingRoom.name}" selected.`);
+        } else {
+          const { data, error: insertError } = await supabase
+            .from("production_sheet_options")
+            .insert({ option_type: "room", name })
+            .select("*")
+            .single();
+          if (insertError) throw insertError;
+          if (!data) throw new Error("The new room was not returned by the database.");
+          const roomOption = data as ProductionOption;
+          setOptions((current) => [...current, roomOption].sort((first, second) =>
+            first.name.localeCompare(second.name)
+          ));
+          updateRow(masterEntry.rowIndex, {
+            room_name: roomOption.name,
+            incharge_name: roomOption.assigned_incharge || "",
+          });
+          setNotice(`Room "${roomOption.name}" added and selected.`);
+        }
+      } else if (masterEntry.type === "party") {
+        const existingParty = parties.find((party) =>
+          party.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
+        );
+        if (existingParty) {
+          updateRow(masterEntry.rowIndex, {
+            party_id: existingParty.id,
+            party_name: existingParty.name,
+            product_id: "",
+            product_name: "",
+            filling_request_id: undefined,
+            requested_pcs: undefined,
+            remaining_pcs: undefined,
+          });
+          setNotice(`Existing party "${existingParty.name}" selected.`);
+        } else {
+          const { data, error: insertError } = await supabase
+            .from("parties")
+            .insert({ name, code: `CODE-${Date.now()}` })
+            .select("id, name")
+            .single();
+          if (insertError) throw insertError;
+          if (!data) throw new Error("The new party was not returned by the database.");
+          const party = data as ProductionParty;
+          setParties((current) => [...current, party].sort((first, second) =>
+            first.name.localeCompare(second.name)
+          ));
+          updateRow(masterEntry.rowIndex, {
+            party_id: party.id,
+            party_name: party.name,
+            product_id: "",
+            product_name: "",
+            filling_request_id: undefined,
+            requested_pcs: undefined,
+            remaining_pcs: undefined,
+          });
+          setNotice(`Party "${party.name}" added and selected.`);
+        }
+      } else {
+        const row = rows[masterEntry.rowIndex];
+        const party = parties.find((option) => option.id === row?.party_id);
+        if (!party) throw new Error("Select a party before adding a product.");
+        const existingProduct = products.find((product) =>
+          product.party_id === party.id &&
+          product.product_name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
+        );
+        if (existingProduct) {
+          updateRow(masterEntry.rowIndex, {
+            product_id: existingProduct.id,
+            product_name: existingProduct.product_name,
+            filling_request_id: undefined,
+            requested_pcs: undefined,
+            remaining_pcs: undefined,
+          });
+          setNotice(`Existing product "${existingProduct.product_name}" selected.`);
+        } else {
+          const { data, error: insertError } = await supabase
+            .from("products")
+            .insert({ product_name: name, party_id: party.id })
+            .select("id, party_id, product_name")
+            .single();
+          if (insertError) throw insertError;
+          if (!data) throw new Error("The new product was not returned by the database.");
+          const product = data as ProductionProduct;
+          setProducts((current) => [...current, product].sort((first, second) =>
+            first.product_name.localeCompare(second.product_name)
+          ));
+          updateRow(masterEntry.rowIndex, {
+            product_id: product.id,
+            product_name: product.product_name,
+            filling_request_id: undefined,
+            requested_pcs: undefined,
+            remaining_pcs: undefined,
+          });
+          setNotice(`Product "${product.product_name}" added and selected.`);
+        }
+      }
+      setMasterEntry(null);
+    } catch (saveError: unknown) {
+      setError(
+        `${masterEntry.type === "room" ? "Room" : masterEntry.type === "party" ? "Party" : "Product"} could not be added: ${
+          saveError instanceof Error ? saveError.message : String(saveError)
+        }`,
+      );
+    } finally {
+      setSavingMasterEntry(false);
+    }
+  };
+
   const updateProductionIncharge = (incharge: string) => {
     setProductionIncharge(incharge);
     setRows((current) => current.map((row) =>
-      row.room_number == null ? { ...row, incharge_name: incharge } : row,
+      row.room_number == null && !row.room_name
+        ? { ...row, incharge_name: incharge }
+        : row,
     ));
   };
 
@@ -514,7 +656,9 @@ export default function ProductionSheetPage() {
     )?.assigned_incharge ?? "";
     setProductionIncharge(assignedIncharge);
     setRows((current) => current.map((row) =>
-      row.room_number == null ? { ...row, incharge_name: assignedIncharge } : row,
+      row.room_number == null && !row.room_name
+        ? { ...row, incharge_name: assignedIncharge }
+        : row,
     ));
   };
 
@@ -704,13 +848,16 @@ export default function ProductionSheetPage() {
     const normalizedRoomName = normalizeRoomOptionName(roomOption.name);
     const assignedRoomNumber = normalizedRoomName.match(/^room([1-6])$/)?.[1]
       ?? (/^[1-6]$/.test(normalizedRoomName) ? normalizedRoomName : null);
-    if (assignedRoomNumber) {
-      setRows((current) => current.map((row) =>
-        row.room_number === Number(assignedRoomNumber)
-          ? { ...row, incharge_name: incharge }
-          : row,
-      ));
-    }
+    setRows((current) => current.map((row) => {
+      const rowRoomName = productionRowRoomName(row, "").trim().toLocaleLowerCase();
+      const matchesRoomName = rowRoomName === roomOption.name.trim().toLocaleLowerCase();
+      const matchesRoomNumber = Boolean(
+        assignedRoomNumber && row.room_number === Number(assignedRoomNumber)
+      );
+      return matchesRoomName || matchesRoomNumber
+        ? { ...row, incharge_name: incharge }
+        : row;
+    }));
     setNotice(incharge
       ? `${incharge} assigned to ${roomOption.name}.`
       : `Filling incharge assignment removed from ${roomOption.name}.`);
@@ -725,25 +872,20 @@ export default function ProductionSheetPage() {
     const total = reportTotal(report);
     const pageWidth = doc.internal.pageSize.getWidth();
     const hourlyHeaders = HOUR_SLOTS;
-    const body = (report.rows ?? []).map((row, index) => [
-      index + 1,
-      row.incharge_name || "-",
-      row.room_number ? `Room ${row.room_number}` : "-",
-      row.party_name || "-",
-      row.product_name || "-",
-      row.batch_no || "-",
-      row.retail_price || "-",
-      row.mfg_date || "-",
-      row.exp_date || "-",
-      row.carton_no || "-",
-      row.pcs_per_carton || "-",
-      row.pcs_weight || "-",
-      ...HOUR_SLOTS.map((hour) => row.hourly?.[hour] || "-"),
-      rowTotal(row).toLocaleString(),
-      row.requested_pcs == null ? "-" : row.requested_pcs.toLocaleString(),
-      row.remaining_pcs == null ? "-" : row.remaining_pcs.toLocaleString(),
-      rowCartons(row) === null ? "-" : formatCartons(rowCartons(row) ?? 0),
-    ]);
+    const groupedRows = new Map<string, Array<{ row: ProductionRow; index: number }>>();
+    (report.rows ?? []).forEach((row, index) => {
+      const roomName = productionRowRoomName(row, report.room_name);
+      const roomRows = groupedRows.get(roomName) ?? [];
+      roomRows.push({ row, index });
+      groupedRows.set(roomName, roomRows);
+    });
+    if (groupedRows.size === 0) groupedRows.set(report.room_name, []);
+    const roomGroups = Array.from(groupedRows.entries()).sort(([first], [second]) =>
+      first.localeCompare(second, undefined, { numeric: true, sensitivity: "base" })
+    );
+    const reportRoomsLabel = roomGroups.length === 1
+      ? roomGroups[0][0]
+      : `${roomGroups.length} rooms`;
 
     doc.setProperties({ title: reportTitle(report), subject: "Hourly production report" });
     doc.setFillColor(8, 145, 178);
@@ -754,24 +896,63 @@ export default function ProductionSheetPage() {
     doc.text("HOURLY PRODUCTION REPORT", 14, 13);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
-    doc.text(`${report.room_name}  |  ${report.report_date} (${formatDay(report.report_date)})`, 14, 21);
+    doc.text(`${reportRoomsLabel}  |  ${report.report_date} (${formatDay(report.report_date)})`, 14, 21);
     doc.text(
       `Packing: ${report.packing_incharge}  |  Filling: ${report.production_incharge}  |  Target: ${Number(report.daily_target || 0).toLocaleString()} pcs  |  Total: ${total.toLocaleString()} pcs`,
       14,
       27,
     );
-    autoTable(doc, {
-      startY: 37,
-      head: [[
-        "#", "Incharge", "Room", "Party", "Product", "Batch", "Retail", "MFG", "EXP", "C/No",
-        "P/Carton", "P/C weight",         ...hourlyHeaders, "Total pcs", "PO qty", "Remaining pcs", "Cartons made",
-      ]],
-      body,
-      theme: "grid",
-      styles: { fontSize: 5.5, cellPadding: 1.2, overflow: "linebreak" },
-      headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontSize: 5.5 },
-      alternateRowStyles: { fillColor: [241, 245, 249] },
-      columnStyles: { 0: { cellWidth: 6 }, 4: { cellWidth: 24 }, 5: { cellWidth: 15 } },
+    let tableStartY = 37;
+    const pageHeight = doc.internal.pageSize.getHeight();
+    roomGroups.forEach(([roomName, roomRows]) => {
+      if (tableStartY > pageHeight - 24) {
+        doc.addPage();
+        tableStartY = 14;
+      }
+      const roomTotal = roomRows.reduce((sum, item) => sum + rowTotal(item.row), 0);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `${roomName}  |  ${roomRows.length} product${roomRows.length === 1 ? "" : "s"}  |  ${roomTotal.toLocaleString()} pcs`,
+        14,
+        tableStartY,
+      );
+      autoTable(doc, {
+        startY: tableStartY + 3,
+        head: [[
+          "#", "Incharge", "Room", "Party", "Product", "Batch", "Retail", "MFG", "EXP", "C/No",
+          "P/Carton", "P/C weight", ...hourlyHeaders, "Total pcs", "PO qty", "Remaining pcs", "Cartons made",
+        ]],
+        body: roomRows.map(({ row, index }) => [
+          index + 1,
+          row.incharge_name || "-",
+          productionRowRoomName(row, report.room_name),
+          row.party_name || "-",
+          row.product_name || "-",
+          row.batch_no || "-",
+          row.retail_price || "-",
+          row.mfg_date || "-",
+          row.exp_date || "-",
+          row.carton_no || "-",
+          row.pcs_per_carton || "-",
+          row.pcs_weight || "-",
+          ...HOUR_SLOTS.map((hour) => row.hourly?.[hour] || "-"),
+          rowTotal(row).toLocaleString(),
+          row.requested_pcs == null ? "-" : row.requested_pcs.toLocaleString(),
+          row.remaining_pcs == null ? "-" : row.remaining_pcs.toLocaleString(),
+          rowCartons(row) === null ? "-" : formatCartons(rowCartons(row) ?? 0),
+        ]),
+        theme: "grid",
+        styles: { fontSize: 5.5, cellPadding: 1.2, overflow: "linebreak" },
+        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontSize: 5.5 },
+        alternateRowStyles: { fillColor: [241, 245, 249] },
+        columnStyles: { 0: { cellWidth: 6 }, 4: { cellWidth: 24 }, 5: { cellWidth: 15 } },
+      });
+      tableStartY =
+        (doc as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY
+        ?? tableStartY + 20;
+      tableStartY += 9;
     });
 
     const fileName = `production_report_${report.report_date}_${report.room_name}`
@@ -900,6 +1081,11 @@ export default function ProductionSheetPage() {
                       .sort((first, second) => second.product_name.length - first.product_name.length)[0];
                   const rowProductId = productForRow?.id ?? "";
                   const rowProductValue = rowProductId || (row.product_name ? `legacy-product:${index}` : "");
+                  const rowRoomValue = productionRowRoomName(row, "");
+                  const roomOptions = options.filter((option) => option.option_type === "room");
+                  const rowRoomIsListed = roomOptions.some((option) =>
+                    option.name.trim().toLocaleLowerCase() === rowRoomValue.toLocaleLowerCase()
+                  );
 
                   return (
                     <tr key={index} className="border-t border-slate-800 align-top">
@@ -917,7 +1103,76 @@ export default function ProductionSheetPage() {
                         ))}
                       </select>
                     </td>
-                    <td className="p-2">{row.room_number ? `Room ${row.room_number}` : "—"}</td>
+                    <td className="p-1">
+                      <select
+                        aria-label={`Row ${index + 1} room`}
+                        value={rowRoomValue}
+                        onChange={(event) => {
+                          const roomOption = roomOptions.find((option) => option.name === event.target.value);
+                          setMasterEntry(null);
+                          updateRow(index, {
+                            room_name: event.target.value || null,
+                            incharge_name: event.target.value
+                              ? roomOption?.assigned_incharge || ""
+                              : productionIncharge,
+                          });
+                        }}
+                        className="w-36 rounded border border-slate-700 bg-[#0b0f19] p-2"
+                      >
+                        <option value="">-- Select room --</option>
+                        {!rowRoomIsListed && rowRoomValue && (
+                          <option value={rowRoomValue}>{rowRoomValue}</option>
+                        )}
+                        {roomOptions.map((option) => (
+                          <option key={option.id} value={option.name}>{option.name}</option>
+                        ))}
+                      </select>
+                      {masterEntry?.rowIndex === index && masterEntry.type === "room" ? (
+                        <div className="mt-1 flex w-40 flex-col gap-1">
+                          <input
+                            autoFocus
+                            aria-label={`New room name for row ${index + 1}`}
+                            value={masterEntry.name}
+                            onChange={(event) =>
+                              setMasterEntry({ ...masterEntry, name: event.target.value })
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void saveMasterEntry();
+                              }
+                            }}
+                            placeholder="New room name"
+                            className="w-full rounded border border-slate-700 bg-[#0b0f19] p-2"
+                          />
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={savingMasterEntry}
+                              onClick={() => void saveMasterEntry()}
+                              className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+                            >
+                              {savingMasterEntry ? "Saving..." : "Save"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMasterEntry(null)}
+                              className="rounded border border-slate-600 px-2 py-1 text-[10px] font-bold"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setMasterEntry({ type: "room", rowIndex: index, name: "" })}
+                          className="mt-1 rounded border border-violet-700 px-2 py-1 text-[10px] font-bold text-violet-700"
+                        >
+                          + Add room
+                        </button>
+                      )}
+                    </td>
                     <td className="p-1">
                       <select
                         required
@@ -925,6 +1180,7 @@ export default function ProductionSheetPage() {
                         value={rowPartyValue}
                         onChange={(event) => {
                           const party = parties.find((option) => option.id === event.target.value);
+                          setMasterEntry(null);
                           updateRow(index, {
                             party_id: party?.id ?? "",
                             party_name: party?.name ?? "",
@@ -943,6 +1199,51 @@ export default function ProductionSheetPage() {
                           <option key={party.id} value={party.id}>{party.name}</option>
                         ))}
                       </select>
+                      {masterEntry?.rowIndex === index && masterEntry.type === "party" ? (
+                        <div className="mt-1 flex w-40 flex-col gap-1">
+                          <input
+                            autoFocus
+                            aria-label={`New party name for row ${index + 1}`}
+                            value={masterEntry.name}
+                            onChange={(event) =>
+                              setMasterEntry({ ...masterEntry, name: event.target.value })
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void saveMasterEntry();
+                              }
+                            }}
+                            placeholder="New party name"
+                            className="w-full rounded border border-slate-700 bg-[#0b0f19] p-2"
+                          />
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={savingMasterEntry}
+                              onClick={() => void saveMasterEntry()}
+                              className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+                            >
+                              {savingMasterEntry ? "Saving..." : "Save"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMasterEntry(null)}
+                              className="rounded border border-slate-600 px-2 py-1 text-[10px] font-bold"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setMasterEntry({ type: "party", rowIndex: index, name: "" })}
+                          className="mt-1 rounded border border-emerald-700 px-2 py-1 text-[10px] font-bold text-emerald-700"
+                        >
+                          + Add party
+                        </button>
+                      )}
                     </td>
                     <td className="p-1">
                       <select
@@ -952,6 +1253,7 @@ export default function ProductionSheetPage() {
                         disabled={!rowPartyId}
                         onChange={(event) => {
                           const product = rowProducts.find((option) => option.id === event.target.value);
+                          setMasterEntry(null);
                           updateRow(index, {
                             product_id: product?.id ?? "",
                             product_name: product?.product_name ?? "",
@@ -972,6 +1274,52 @@ export default function ProductionSheetPage() {
                           </option>
                         ))}
                       </select>
+                      {masterEntry?.rowIndex === index && masterEntry.type === "product" ? (
+                        <div className="mt-1 flex w-44 flex-col gap-1">
+                          <input
+                            autoFocus
+                            aria-label={`New product name for row ${index + 1}`}
+                            value={masterEntry.name}
+                            onChange={(event) =>
+                              setMasterEntry({ ...masterEntry, name: event.target.value })
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                void saveMasterEntry();
+                              }
+                            }}
+                            placeholder="New product name"
+                            className="w-full rounded border border-slate-700 bg-[#0b0f19] p-2"
+                          />
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={savingMasterEntry}
+                              onClick={() => void saveMasterEntry()}
+                              className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+                            >
+                              {savingMasterEntry ? "Saving..." : "Save"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMasterEntry(null)}
+                              className="rounded border border-slate-600 px-2 py-1 text-[10px] font-bold"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!rowPartyId}
+                          onClick={() => setMasterEntry({ type: "product", rowIndex: index, name: "" })}
+                          className="mt-1 rounded border border-cyan-700 px-2 py-1 text-[10px] font-bold text-cyan-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          + Add product
+                        </button>
+                      )}
                     </td>
                     <td className="p-1"><input value={row.batch_no} onChange={(event) => updateRow(index, { batch_no: event.target.value })} className="w-24 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input value={row.retail_price} onChange={(event) => updateRow(index, { retail_price: event.target.value })} className="w-24 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
@@ -1221,7 +1569,7 @@ export default function ProductionSheetPage() {
 
         {viewingReport && (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-6"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-sm sm:p-6"
             onClick={(event) => {
               if (event.target === event.currentTarget) setViewingReport(null);
             }}
@@ -1230,34 +1578,34 @@ export default function ProductionSheetPage() {
               role="dialog"
               aria-modal="true"
               aria-labelledby="production-report-title"
-              className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f172a] shadow-2xl shadow-black/50"
+              className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-slate-300 bg-white text-slate-900 shadow-2xl shadow-black/50"
             >
-              <div className="bg-gradient-to-r from-cyan-950 via-slate-900 to-indigo-950 p-5 sm:p-7">
+              <div className="bg-gradient-to-r from-cyan-100 via-slate-100 to-indigo-100 p-5 sm:p-7">
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-300">Production report</p>
-                    <h2 id="production-report-title" className="mt-2 text-2xl font-extrabold text-white sm:text-3xl">{viewingReport.room_name}</h2>
-                    <p className="mt-1 text-sm text-slate-300">{viewingReport.report_date} · {formatDay(viewingReport.report_date)}</p>
+                    <p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-800">Production report</p>
+                    <h2 id="production-report-title" className="mt-2 text-2xl font-extrabold text-slate-900 sm:text-3xl">{viewingReport.room_name}</h2>
+                    <p className="mt-1 text-sm text-slate-600">{viewingReport.report_date} · {formatDay(viewingReport.report_date)}</p>
                   </div>
-                  <button type="button" onClick={() => setViewingReport(null)} aria-label="Close report preview" className="rounded-full border border-slate-600 p-2 text-slate-300 transition hover:bg-slate-800 hover:text-white">
+                  <button type="button" onClick={() => setViewingReport(null)} aria-label="Close report preview" className="rounded-full border border-slate-300 p-2 text-slate-700 transition hover:bg-slate-200 hover:text-slate-900">
                     <X size={18} />
                   </button>
                 </div>
                 <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
-                  <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Total production</p><p className="mt-1 text-xl font-extrabold text-amber-300">{reportTotal(viewingReport).toLocaleString()} <span className="text-xs font-semibold">pcs</span></p></div>
-                  <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Cartons (equivalent)</p><p className="mt-1 text-xl font-extrabold text-cyan-300">{formatCartons(reportCartons(viewingReport))}</p></div>
-                  <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Daily target</p><p className="mt-1 text-xl font-extrabold text-white">{Number(viewingReport.daily_target || 0).toLocaleString()} <span className="text-xs font-semibold">pcs</span></p></div>
-                  <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Packing incharge</p><p className="mt-1 truncate font-bold text-white">{viewingReport.packing_incharge}</p></div>
-                  <div className="rounded-xl border border-white/10 bg-white/5 p-3"><p className="text-xs text-slate-400">Filling incharge</p><p className="mt-1 truncate font-bold text-white">{viewingReport.production_incharge}</p></div>
+                  <div className="rounded-xl border border-slate-300 bg-white/70 p-3"><p className="text-xs text-slate-600">Total production</p><p className="mt-1 text-xl font-extrabold text-amber-700">{reportTotal(viewingReport).toLocaleString()} <span className="text-xs font-semibold">pcs</span></p></div>
+                  <div className="rounded-xl border border-slate-300 bg-white/70 p-3"><p className="text-xs text-slate-600">Cartons (equivalent)</p><p className="mt-1 text-xl font-extrabold text-cyan-700">{formatCartons(reportCartons(viewingReport))}</p></div>
+                  <div className="rounded-xl border border-slate-300 bg-white/70 p-3"><p className="text-xs text-slate-600">Daily target</p><p className="mt-1 text-xl font-extrabold text-slate-900">{Number(viewingReport.daily_target || 0).toLocaleString()} <span className="text-xs font-semibold">pcs</span></p></div>
+                  <div className="rounded-xl border border-slate-300 bg-white/70 p-3"><p className="text-xs text-slate-600">Packing incharge</p><p className="mt-1 truncate font-bold text-slate-900">{viewingReport.packing_incharge}</p></div>
+                  <div className="rounded-xl border border-slate-300 bg-white/70 p-3"><p className="text-xs text-slate-600">Filling incharge</p><p className="mt-1 truncate font-bold text-slate-900">{viewingReport.production_incharge}</p></div>
                 </div>
                 <div className="mt-5 flex flex-wrap gap-2">
                   <button type="button" onClick={() => void shareReport(viewingReport)} className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500"><Share2 size={16} />Share report</button>
-                  <button type="button" onClick={() => downloadReportPdf(viewingReport)} className="inline-flex items-center gap-2 rounded-lg border border-slate-600 bg-slate-800 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-slate-700"><Download size={16} />Download PDF</button>
+                  <button type="button" onClick={() => downloadReportPdf(viewingReport)} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-800 transition hover:bg-slate-100"><Download size={16} />Download PDF</button>
                 </div>
               </div>
               <div className="p-4 sm:p-6">
                 <div className="mb-3 flex items-end justify-between gap-3">
-                  <div><h3 className="font-bold text-white">Product breakdown</h3><p className="text-xs text-slate-400">{viewingReport.rows?.length ?? 0} product rows · hourly quantities and notes</p></div>
+                  <div><h3 className="font-bold text-slate-900">Product breakdown</h3><p className="text-xs text-slate-600">{viewingReport.rows?.length ?? 0} product rows · hourly quantities and notes</p></div>
                 </div>
                 <div className="overflow-x-auto rounded-xl border border-slate-700">
                   <table className="w-full min-w-[1500px] border-collapse text-left text-xs">
@@ -1271,9 +1619,9 @@ export default function ProductionSheetPage() {
                     <tbody>
                       {(viewingReport.rows ?? []).map((row, index) => (
                         <tr key={`${row.product_name}-${index}`} className="border-t border-slate-800 text-slate-200">
-                          <td className="p-2 text-slate-500">{index + 1}</td><td className="p-2">{row.incharge_name || "—"}</td><td className="p-2">{row.room_number ? `Room ${row.room_number}` : "—"}</td><td className="p-2">{row.party_name || "—"}</td><td className="p-2 font-semibold text-white">{row.product_name || "—"}</td><td className="p-2">{row.batch_no || "—"}</td><td className="p-2">{row.retail_price || "—"}</td><td className="p-2">{row.mfg_date || "—"}</td><td className="p-2">{row.exp_date || "—"}</td><td className="p-2">{row.carton_no || "—"}</td><td className="p-2">{row.pcs_per_carton || "—"}</td><td className="p-2">{row.pcs_weight || "—"}</td>
+                          <td className="p-2 text-slate-500">{index + 1}</td><td className="p-2">{row.incharge_name || "—"}</td><td className="p-2">{productionRowRoomName(row, viewingReport.room_name)}</td><td className="p-2">{row.party_name || "—"}</td><td className="p-2 font-semibold text-white">{row.product_name || "—"}</td><td className="p-2">{row.batch_no || "—"}</td><td className="p-2">{row.retail_price || "—"}</td><td className="p-2">{row.mfg_date || "—"}</td><td className="p-2">{row.exp_date || "—"}</td><td className="p-2">{row.carton_no || "—"}</td><td className="p-2">{row.pcs_per_carton || "—"}</td><td className="p-2">{row.pcs_weight || "—"}</td>
                           {HOUR_SLOTS.map((hour) => <td key={hour} className="p-2 text-center">{row.hourly?.[hour] || "—"}</td>)}
-                          <td className="p-2 text-right font-bold text-amber-300">{rowTotal(row).toLocaleString()}</td><td className="p-2 text-right">{row.requested_pcs == null ? "—" : row.requested_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-300">{row.remaining_pcs == null ? "—" : row.remaining_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-300">{rowCartons(row) === null ? "—" : formatCartons(rowCartons(row) ?? 0)}</td>
+                          <td className="p-2 text-right font-bold text-amber-700">{rowTotal(row).toLocaleString()}</td><td className="p-2 text-right">{row.requested_pcs == null ? "—" : row.requested_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-700">{row.remaining_pcs == null ? "—" : row.remaining_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-700">{rowCartons(row) === null ? "—" : formatCartons(rowCartons(row) ?? 0)}</td>
                         </tr>
                       ))}
                       {(viewingReport.rows ?? []).length === 0 && <tr><td colSpan={12 + HOUR_SLOTS.length + 4} className="p-8 text-center text-slate-400">No product rows in this report.</td></tr>}
