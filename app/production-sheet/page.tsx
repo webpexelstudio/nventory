@@ -122,6 +122,16 @@ const numericValue = (value: string) => {
 const rowTotal = (row: ProductionRow) =>
   HOUR_SLOTS.reduce((total, hour) => total + numericValue(row.hourly[hour] ?? ""), 0);
 
+const getFilledHourSlots = (rows: ProductionRow[]) =>
+  HOUR_SLOTS.filter((hour) =>
+    rows.some((row) => Boolean(row.hourly?.[hour]?.trim()))
+  );
+
+const formatHourLabel = (hour: string) => {
+  const hourNumber = Number(hour.slice(0, 2));
+  return `${hourNumber % 12 || 12} ${hourNumber < 12 ? "AM" : "PM"}`;
+};
+
 const rowCartons = (row: ProductionRow) => {
   const piecesPerCarton = numericValue(row.pcs_per_carton);
   return piecesPerCarton > 0 ? rowTotal(row) / piecesPerCarton : null;
@@ -249,7 +259,7 @@ export default function ProductionSheetPage() {
   const [newOptionType, setNewOptionType] = useState<OptionType>("room");
   const [newOptionName, setNewOptionName] = useState("");
   const [masterEntry, setMasterEntry] = useState<{
-    type: "room" | "party" | "product";
+    type: "party" | "product";
     rowIndex: number;
     name: string;
   } | null>(null);
@@ -509,36 +519,7 @@ export default function ProductionSheetPage() {
     setError(null);
     setSavingMasterEntry(true);
     try {
-      if (masterEntry.type === "room") {
-        const existingRoom = options.find((option) =>
-          option.option_type === "room" &&
-          option.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
-        );
-        if (existingRoom) {
-          updateRow(masterEntry.rowIndex, {
-            room_name: existingRoom.name,
-            incharge_name: existingRoom.assigned_incharge || "",
-          });
-          setNotice(`Existing room "${existingRoom.name}" selected.`);
-        } else {
-          const { data, error: insertError } = await supabase
-            .from("production_sheet_options")
-            .insert({ option_type: "room", name })
-            .select("*")
-            .single();
-          if (insertError) throw insertError;
-          if (!data) throw new Error("The new room was not returned by the database.");
-          const roomOption = data as ProductionOption;
-          setOptions((current) => [...current, roomOption].sort((first, second) =>
-            first.name.localeCompare(second.name)
-          ));
-          updateRow(masterEntry.rowIndex, {
-            room_name: roomOption.name,
-            incharge_name: roomOption.assigned_incharge || "",
-          });
-          setNotice(`Room "${roomOption.name}" added and selected.`);
-        }
-      } else if (masterEntry.type === "party") {
+      if (masterEntry.type === "party") {
         const existingParty = parties.find((party) =>
           party.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
         );
@@ -618,7 +599,7 @@ export default function ProductionSheetPage() {
       setMasterEntry(null);
     } catch (saveError: unknown) {
       setError(
-        `${masterEntry.type === "room" ? "Room" : masterEntry.type === "party" ? "Party" : "Product"} could not be added: ${
+        `${masterEntry.type === "party" ? "Party" : "Product"} could not be added: ${
           saveError instanceof Error ? saveError.message : String(saveError)
         }`,
       );
@@ -866,12 +847,15 @@ export default function ProductionSheetPage() {
   const hourlyTotals = HOUR_SLOTS.map((hour) =>
     rows.reduce((total, row) => total + numericValue(row.hourly[hour] ?? ""), 0),
   );
+  const visibleReportHours = viewingReport
+    ? getFilledHourSlots(viewingReport.rows ?? [])
+    : [];
 
   const createReportPdf = (report: ProductionSheet) => {
     const doc = new jsPDF({ orientation: "landscape", unit: "mm" });
     const total = reportTotal(report);
     const pageWidth = doc.internal.pageSize.getWidth();
-    const hourlyHeaders = HOUR_SLOTS;
+    const hourlyHeaders = getFilledHourSlots(report.rows ?? []);
     const groupedRows = new Map<string, Array<{ row: ProductionRow; index: number }>>();
     (report.rows ?? []).forEach((row, index) => {
       const roomName = productionRowRoomName(row, report.room_name);
@@ -922,7 +906,7 @@ export default function ProductionSheetPage() {
         startY: tableStartY + 3,
         head: [[
           "#", "Incharge", "Room", "Party", "Product", "Batch", "Retail", "MFG", "EXP", "C/No",
-          "P/Carton", "P/C weight", ...hourlyHeaders, "Total pcs", "PO qty", "Remaining pcs", "Cartons made",
+          "P/Carton", "P/C weight", ...hourlyHeaders.map(formatHourLabel), "Total pcs", "PO qty", "Remaining pcs", "Cartons made",
         ]],
         body: roomRows.map(({ row, index }) => [
           index + 1,
@@ -937,7 +921,7 @@ export default function ProductionSheetPage() {
           row.carton_no || "-",
           row.pcs_per_carton || "-",
           row.pcs_weight || "-",
-          ...HOUR_SLOTS.map((hour) => row.hourly?.[hour] || "-"),
+          ...hourlyHeaders.map((hour) => row.hourly?.[hour] || "-"),
           rowTotal(row).toLocaleString(),
           row.requested_pcs == null ? "-" : row.requested_pcs.toLocaleString(),
           row.remaining_pcs == null ? "-" : row.remaining_pcs.toLocaleString(),
@@ -1127,51 +1111,6 @@ export default function ProductionSheetPage() {
                           <option key={option.id} value={option.name}>{option.name}</option>
                         ))}
                       </select>
-                      {masterEntry?.rowIndex === index && masterEntry.type === "room" ? (
-                        <div className="mt-1 flex w-40 flex-col gap-1">
-                          <input
-                            autoFocus
-                            aria-label={`New room name for row ${index + 1}`}
-                            value={masterEntry.name}
-                            onChange={(event) =>
-                              setMasterEntry({ ...masterEntry, name: event.target.value })
-                            }
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                void saveMasterEntry();
-                              }
-                            }}
-                            placeholder="New room name"
-                            className="w-full rounded border border-slate-700 bg-[#0b0f19] p-2"
-                          />
-                          <div className="flex gap-1">
-                            <button
-                              type="button"
-                              disabled={savingMasterEntry}
-                              onClick={() => void saveMasterEntry()}
-                              className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
-                            >
-                              {savingMasterEntry ? "Saving..." : "Save"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setMasterEntry(null)}
-                              className="rounded border border-slate-600 px-2 py-1 text-[10px] font-bold"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setMasterEntry({ type: "room", rowIndex: index, name: "" })}
-                          className="mt-1 rounded border border-violet-700 px-2 py-1 text-[10px] font-bold text-violet-700"
-                        >
-                          + Add room
-                        </button>
-                      )}
                     </td>
                     <td className="p-1">
                       <select
@@ -1608,11 +1547,11 @@ export default function ProductionSheetPage() {
                   <div><h3 className="font-bold text-slate-900">Product breakdown</h3><p className="text-xs text-slate-600">{viewingReport.rows?.length ?? 0} product rows · hourly quantities and notes</p></div>
                 </div>
                 <div className="overflow-x-auto rounded-xl border border-slate-700">
-                  <table className="w-full min-w-[1500px] border-collapse text-left text-xs">
+                  <table className={`w-full ${visibleReportHours.length > 0 ? "min-w-[1500px]" : "min-w-full"} border-collapse text-left text-xs`}>
                     <thead className="bg-slate-800 text-slate-300">
                       <tr>
                         <th className="p-2">#</th><th className="p-2">Incharge</th><th className="p-2">Room</th><th className="p-2">Party</th><th className="p-2">Product / size</th><th className="p-2">Batch</th><th className="p-2">Retail</th><th className="p-2">MFG</th><th className="p-2">EXP</th><th className="p-2">C/No</th><th className="p-2">P/Carton</th><th className="p-2">P/C weight</th>
-                        {HOUR_SLOTS.map((hour) => <th key={hour} className="min-w-20 p-2 text-center">{hour}</th>)}
+                        {visibleReportHours.map((hour) => <th key={hour} className="min-w-20 p-2 text-center">{formatHourLabel(hour)}</th>)}
                         <th className="p-2 text-right">Total pcs</th><th className="p-2 text-right">PO qty</th><th className="p-2 text-right">Remaining pcs</th><th className="p-2 text-right">Cartons made</th>
                       </tr>
                     </thead>
@@ -1620,11 +1559,11 @@ export default function ProductionSheetPage() {
                       {(viewingReport.rows ?? []).map((row, index) => (
                         <tr key={`${row.product_name}-${index}`} className="border-t border-slate-800 text-slate-200">
                           <td className="p-2 text-slate-500">{index + 1}</td><td className="p-2">{row.incharge_name || "—"}</td><td className="p-2">{productionRowRoomName(row, viewingReport.room_name)}</td><td className="p-2">{row.party_name || "—"}</td><td className="p-2 font-semibold text-white">{row.product_name || "—"}</td><td className="p-2">{row.batch_no || "—"}</td><td className="p-2">{row.retail_price || "—"}</td><td className="p-2">{row.mfg_date || "—"}</td><td className="p-2">{row.exp_date || "—"}</td><td className="p-2">{row.carton_no || "—"}</td><td className="p-2">{row.pcs_per_carton || "—"}</td><td className="p-2">{row.pcs_weight || "—"}</td>
-                          {HOUR_SLOTS.map((hour) => <td key={hour} className="p-2 text-center">{row.hourly?.[hour] || "—"}</td>)}
+                          {visibleReportHours.map((hour) => <td key={hour} className="p-2 text-center">{row.hourly?.[hour] || "—"}</td>)}
                           <td className="p-2 text-right font-bold text-amber-700">{rowTotal(row).toLocaleString()}</td><td className="p-2 text-right">{row.requested_pcs == null ? "—" : row.requested_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-700">{row.remaining_pcs == null ? "—" : row.remaining_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-700">{rowCartons(row) === null ? "—" : formatCartons(rowCartons(row) ?? 0)}</td>
                         </tr>
                       ))}
-                      {(viewingReport.rows ?? []).length === 0 && <tr><td colSpan={12 + HOUR_SLOTS.length + 4} className="p-8 text-center text-slate-400">No product rows in this report.</td></tr>}
+                      {(viewingReport.rows ?? []).length === 0 && <tr><td colSpan={12 + visibleReportHours.length + 4} className="p-8 text-center text-slate-400">No product rows in this report.</td></tr>}
                     </tbody>
                   </table>
                 </div>
