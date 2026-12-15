@@ -65,6 +65,8 @@ interface PdfDocument {
 interface PdfTableData {
   columns: string[];
   rows: Record<string, string>[];
+  outputColumns: string[];
+  outputRows: Record<string, string>[];
   filters: Record<string, string>;
   reportTitle: string | null;
   brandName: string | null;
@@ -73,6 +75,48 @@ interface PdfTableData {
 
 type ExportCell = string | number | null;
 type ExportRow = Record<string, ExportCell>;
+
+const parsePdfQuantity = (value: string) => {
+  const normalizedValue = value.trim();
+  const match = normalizedValue.match(/[-+]?\d[\d,.]*(?:\.\d+)?/);
+  if (!match) return null;
+  const number = Number(match[0].replace(/,/g, ""));
+  if (!Number.isFinite(number)) return null;
+  const unitMatch = normalizedValue.match(/kg|gm|g|pc|pcs|l|ltr|litre|liter/i);
+  return {
+    number,
+    unit: unitMatch?.[0]
+      ? unitMatch[0].toLowerCase() === "g"
+        ? "g"
+        : unitMatch[0].toLowerCase() === "gm"
+          ? "gm"
+          : unitMatch[0].toLowerCase()
+      : "",
+  };
+};
+
+const getPdfQuantityTotal = (
+  rows: Record<string, string>[],
+  quantityColumn: string | undefined
+) => {
+  if (!quantityColumn) return "";
+  const totals = new Map<string, number>();
+  rows.forEach((row) => {
+    const parsed = parsePdfQuantity(row[quantityColumn] ?? "");
+    if (!parsed) return;
+    const unit = parsed.unit || "units";
+    totals.set(unit, (totals.get(unit) ?? 0) + parsed.number);
+  });
+  return Array.from(totals.entries())
+    .map(([unit, total]) => {
+      const formatted = total.toLocaleString("en-US", {
+        minimumFractionDigits: unit === "kg" || unit === "g" || unit === "gm" ? 3 : 0,
+        maximumFractionDigits: 3,
+      });
+      return `${formatted} ${unit}`;
+    })
+    .join(" + ");
+};
 
 export default function WarehouseStaffPortal() {
   const { user } = useAppAuth();
@@ -470,12 +514,22 @@ export default function WarehouseStaffPortal() {
     }
 
     const headerSearchRows = extractedRows.slice(0, 20);
-    const headerIndex = headerSearchRows.reduce(
-      (bestIndex, row, index, rows) =>
-        row.length > (rows[bestIndex]?.length ?? 0) ? index : bestIndex,
-      0
+    const headerIndex = headerSearchRows.findIndex((row) =>
+      row.some((cell) => /product|item|material/i.test(cell)) &&
+      row.some((cell) => /warehouse|quantity|qty/i.test(cell))
     );
-    const headerCells = extractedRows[headerIndex];
+    const resolvedHeaderIndex = headerIndex >= 0
+      ? headerIndex
+      : headerSearchRows.reduce(
+          (bestIndex, row, index, rows) =>
+            row.length > (rows[bestIndex]?.length ?? 0) ? index : bestIndex,
+          0
+        );
+    const headerIndexInAllRows = resolvedHeaderIndex;
+    const headerCells = extractedRows[headerIndexInAllRows];
+    if (!headerCells) {
+      throw new Error("Could not find table headers in this PDF.");
+    }
     const columnCount = Math.max(headerCells.length, ...extractedRows.map((row) => row.length));
     const columns = Array.from({ length: columnCount }, (_, index) => {
       const label = headerCells[index]?.trim() || `Column ${index + 1}`;
@@ -483,7 +537,89 @@ export default function WarehouseStaffPortal() {
       return duplicateCount ? `${label} ${duplicateCount + 1}` : label;
     });
     const normalizedHeaders = headerCells.map((cell) => cell.toLowerCase().trim());
-    const rows = extractedRows.slice(headerIndex + 1).flatMap((cells) => {
+    const outputTitleIndex = extractedRows.findIndex((row) =>
+      row.some((cell) => /outputs?\s*\(?production\)?/i.test(cell))
+    );
+    const outputHeaderIndex = extractedRows.findIndex((row, index) =>
+      index > headerIndexInAllRows &&
+      index > outputTitleIndex &&
+      row.some((cell) => /product|item|material/i.test(cell)) &&
+      row.some((cell) => /warehouse/i.test(cell)) &&
+      row.some((cell) => /quantity|qty/i.test(cell))
+    );
+    const inputEndIndex = outputHeaderIndex >= 0
+      ? outputHeaderIndex
+      : extractedRows.length;
+    const productColumnIndex = normalizedHeaders.findIndex((header) =>
+      /product|item|material/i.test(header)
+    );
+    const resolvedProductColumnIndex = productColumnIndex >= 0 ? productColumnIndex : 0;
+    const percentagePattern = /\(?\d+(?:[.,]\d+)?\s*%+\)?/gi;
+    const standalonePercentagePattern = /^\(?\s*\d+(?:[.,]\d+)?\s*%+\s*\)?$/i;
+    const mergedDataRows: string[][] = [];
+
+    extractedRows.slice(headerIndexInAllRows + 1, inputEndIndex).forEach((cells) => {
+      const standalonePercent = cells.length === 1
+        ? cells[0].match(standalonePercentagePattern)?.[0]?.trim()
+        : null;
+
+      if (standalonePercent) {
+        if (mergedDataRows.length > 0) {
+          const previousRow = mergedDataRows[mergedDataRows.length - 1];
+          const previousProductIndex = Math.min(
+            resolvedProductColumnIndex,
+            previousRow.length - 1
+          );
+          previousRow[previousProductIndex] =
+            `${previousRow[previousProductIndex]}\n(${standalonePercent.replace(/[()]/g, "")}%)`
+              .replace(/\n+/g, "\n")
+              .trim();
+        }
+        return;
+      }
+
+      const percentageMatches = cells.flatMap((cell) => cell.match(percentagePattern) ?? []);
+      if (percentageMatches.length > 0) {
+        const cleanedRow = cells
+          .map((cell) => cell.replace(percentagePattern, "").replace(/\s{2,}/g, " ").trim())
+          .filter(Boolean);
+        const originalProductCell = cells[resolvedProductColumnIndex]?.trim()
+          ?? cleanedRow[0]
+          ?? "";
+        const cleanedProductCell = originalProductCell
+          .replace(percentagePattern, "")
+          .replace(/\s{2,}/g, " ")
+          .trim();
+        const percentageLines = Array.from(new Set(
+          percentageMatches.map((match) => {
+            const cleanMatch = match.trim();
+            const value = cleanMatch.replace(/[()]/g, "").trim();
+            return `(${value})`;
+          })
+        ));
+
+        if (cleanedProductCell) {
+          const cleanedProductIndex = cleanedRow.findIndex((cell) =>
+            cell === cleanedProductCell ||
+            cleanedProductCell.includes(cell) ||
+            cell.includes(cleanedProductCell)
+          );
+          const targetIndex = cleanedProductIndex >= 0 ? cleanedProductIndex : 0;
+          cleanedRow[targetIndex] =
+            `${cleanedRow[targetIndex]}\n${percentageLines.join("\n")}`
+              .replace(/\n+/g, "\n")
+              .trim();
+        } else if (cleanedRow.length > 0) {
+          cleanedRow[0] = `${cleanedRow[0]}\n${percentageLines.join("\n")}`.trim();
+        }
+        if (cleanedRow.some(Boolean)) mergedDataRows.push(cleanedRow);
+        return;
+      }
+
+      if (cells.some((cell) => cell.trim())) mergedDataRows.push([...cells]);
+    });
+
+    const rows = mergedDataRows.flatMap((cells) => {
       if (cells.every((cell) => !cell.trim())) return [];
       if (
         cells.length === normalizedHeaders.length &&
@@ -501,6 +637,45 @@ export default function WarehouseStaffPortal() {
       }
       return [Object.fromEntries(columns.map((column, index) => [column, values[index]]))];
     });
+
+    let outputColumns: string[] = [];
+    let outputRows: Record<string, string>[] = [];
+    if (outputHeaderIndex >= 0) {
+      const outputHeaderCells = extractedRows[outputHeaderIndex];
+      const outputColumnCount = Math.max(
+        outputHeaderCells.length,
+        ...extractedRows.slice(outputHeaderIndex + 1).map((row) => row.length)
+      );
+      outputColumns = Array.from({ length: outputColumnCount }, (_, index) => {
+        const label = outputHeaderCells[index]?.trim() || `Column ${index + 1}`;
+        const duplicateCount = outputHeaderCells
+          .slice(0, index)
+          .filter((header) => header === label).length;
+        return duplicateCount ? `${label} ${duplicateCount + 1}` : label;
+      });
+      outputRows = extractedRows
+        .slice(outputHeaderIndex + 1)
+        .filter((cells) =>
+          cells.some((cell) => cell.trim()) &&
+          !cells.every((cell, index) =>
+            cell.toLowerCase().trim() === outputHeaderCells[index]?.toLowerCase().trim()
+          )
+        )
+        .map((cells) => {
+          const values = Array.from({ length: outputColumns.length }, (_, index) =>
+            cells[index]?.trim() ?? ""
+          );
+          if (cells.length > outputColumns.length) {
+            values[outputColumns.length - 1] = [
+              values[outputColumns.length - 1],
+              ...cells.slice(outputColumns.length),
+            ].filter(Boolean).join(" ");
+          }
+          return Object.fromEntries(
+            outputColumns.map((column, index) => [column, values[index]])
+          );
+        });
+    }
 
     const reportFieldLabels = [
       "Assembly Product",
@@ -551,7 +726,16 @@ export default function WarehouseStaffPortal() {
       : null;
     const brandName = /nigehban/i.test(extractedText) ? "Nigehban" : null;
 
-    return { columns, rows, filters: {}, reportTitle, brandName, reportDetails };
+    return {
+      columns,
+      rows,
+      outputColumns,
+      outputRows,
+      filters: {},
+      reportTitle,
+      brandName,
+      reportDetails,
+    };
   };
 
   const convertPdfToTable = async (pdfDocument: PdfDocument) => {
@@ -603,6 +787,15 @@ export default function WarehouseStaffPortal() {
           filters: { ...table.filters, [column]: value },
         },
       };
+    });
+  };
+
+  const closePdfTable = (documentId: string) => {
+    setPdfTables((current) => {
+      if (!current[documentId]) return current;
+      const remainingTables = { ...current };
+      delete remainingTables[documentId];
+      return remainingTables;
     });
   };
 
@@ -682,7 +875,7 @@ export default function WarehouseStaffPortal() {
       head: [table.columns],
       body: filteredRows.map((row) => table.columns.map((column) => row[column] ?? "")),
       theme: "plain",
-      styles: { fontSize: 9, cellPadding: 2, textColor: [25, 25, 25], lineColor: [180, 180, 180] },
+      styles: { fontSize: 9, cellPadding: 2, textColor: [25, 25, 25], lineColor: [180, 180, 180], valign: "middle" },
       headStyles: {
         fillColor: [255, 255, 255],
         textColor: [0, 0, 0],
@@ -691,6 +884,60 @@ export default function WarehouseStaffPortal() {
         lineWidth: 0.5,
       },
     });
+    const inputQuantityColumn = table.columns.find((column) =>
+      /^(quantity|qty)$/i.test(column.trim()) ||
+      /quantity|qty/i.test(column)
+    );
+    const inputQuantityTotal = getPdfQuantityTotal(filteredRows, inputQuantityColumn);
+    let currentTableEndY =
+      (pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY
+      ?? inputsHeadingY + 30;
+    if (inputQuantityTotal) {
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(10);
+      pdf.text(`Total Input Quantity: ${inputQuantityTotal}`, pageWidth - margin, currentTableEndY + 10, {
+        align: "right",
+      });
+      currentTableEndY += 14;
+    }
+    if (table.outputColumns.length > 0 && table.outputRows.length > 0) {
+      const outputsHeadingY = currentTableEndY + 16;
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(14);
+      pdf.text("Outputs (Production)", margin, outputsHeadingY);
+      autoTable(pdf, {
+        startY: outputsHeadingY + 10,
+        margin: { left: margin, right: margin },
+        head: [table.outputColumns],
+        body: table.outputRows.map((row) =>
+          table.outputColumns.map((column) => row[column] ?? "")
+        ),
+        theme: "plain",
+        styles: { fontSize: 9, cellPadding: 2, textColor: [25, 25, 25], lineColor: [180, 180, 180], valign: "middle" },
+        headStyles: {
+          fillColor: [255, 255, 255],
+          textColor: [0, 0, 0],
+          fontStyle: "bold",
+          lineColor: [0, 0, 0],
+          lineWidth: 0.5,
+        },
+      });
+      const outputQuantityColumn = table.outputColumns.find((column) =>
+        /^(quantity|qty)$/i.test(column.trim()) ||
+        /quantity|qty/i.test(column)
+      );
+      const outputQuantityTotal = getPdfQuantityTotal(table.outputRows, outputQuantityColumn);
+      if (outputQuantityTotal) {
+        const outputTableEndY =
+          (pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY
+          ?? outputsHeadingY + 30;
+        pdf.setFont("helvetica", "bold");
+        pdf.setFontSize(10);
+        pdf.text(`Total Output Quantity: ${outputQuantityTotal}`, pageWidth - margin, outputTableEndY + 10, {
+          align: "right",
+        });
+      }
+    }
     pdf.save(`${pdfDocument.name.replace(/\.pdf$/i, "")}_filtered.pdf`);
   };
 
@@ -1744,6 +1991,22 @@ export default function WarehouseStaffPortal() {
                             )
                           )
                         );
+                      const inputQuantityColumn = table.columns.find((column) =>
+                        /^(quantity|qty)$/i.test(column.trim()) ||
+                        /quantity|qty/i.test(column)
+                      );
+                      const inputQuantityTotal = getPdfQuantityTotal(
+                        visibleRows.map(({ row }) => row),
+                        inputQuantityColumn
+                      );
+                      const outputQuantityColumn = table.outputColumns.find((column) =>
+                        /^(quantity|qty)$/i.test(column.trim()) ||
+                        /quantity|qty/i.test(column)
+                      );
+                      const outputQuantityTotal = getPdfQuantityTotal(
+                        table.outputRows,
+                        outputQuantityColumn
+                      );
 
                       return (
                         <section
@@ -1757,14 +2020,25 @@ export default function WarehouseStaffPortal() {
                                 {document.name} · showing {visibleRows.length} of {table.rows.length} rows
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => downloadFilteredPdf(document, table)}
-                              disabled={visibleRows.length === 0}
-                              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              Download filtered PDF
-                            </button>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => downloadFilteredPdf(document, table)}
+                                disabled={visibleRows.length === 0}
+                                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                Download filtered PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => closePdfTable(document.id)}
+                                aria-label={`Close editable table for ${document.name}`}
+                                title="Close editable table"
+                                className="rounded-lg border border-slate-600 px-3 py-2 text-xs font-bold text-slate-300 transition hover:border-rose-700 hover:bg-rose-950/30 hover:text-rose-300"
+                              >
+                                Close
+                              </button>
+                            </div>
                           </div>
                           <div className="max-h-[70vh] overflow-auto">
                             <table className="min-w-full text-left text-xs text-slate-300">
@@ -1798,15 +2072,27 @@ export default function WarehouseStaffPortal() {
                                   <tr key={`${document.id}-row-${rowIndex}`} className="hover:bg-slate-800/40">
                                     {table.columns.map((column) => (
                                       <td key={`${rowIndex}-${column}`} className="min-w-40 p-2">
-                                        <input
-                                          type="text"
-                                          aria-label={`${column}, row ${rowIndex + 1}`}
-                                          value={row[column] ?? ""}
-                                          onChange={(event) =>
-                                            updatePdfCell(document.id, rowIndex, column, event.target.value)
-                                          }
-                                          className="w-full rounded border border-transparent bg-transparent px-1 py-1 text-xs normal-case text-slate-200 focus:border-emerald-600 focus:bg-[#0b0f19] focus:outline-none"
-                                        />
+                                        {(row[column] ?? "").includes("\n") ? (
+                                          <textarea
+                                            aria-label={`${column}, row ${rowIndex + 1}`}
+                                            value={row[column] ?? ""}
+                                            rows={2}
+                                            onChange={(event) =>
+                                              updatePdfCell(document.id, rowIndex, column, event.target.value)
+                                            }
+                                            className="w-full resize-y rounded border border-transparent bg-transparent px-1 py-1 text-xs normal-case text-slate-200 focus:border-emerald-600 focus:bg-[#0b0f19] focus:outline-none"
+                                          />
+                                        ) : (
+                                          <input
+                                            type="text"
+                                            aria-label={`${column}, row ${rowIndex + 1}`}
+                                            value={row[column] ?? ""}
+                                            onChange={(event) =>
+                                              updatePdfCell(document.id, rowIndex, column, event.target.value)
+                                            }
+                                            className="w-full rounded border border-transparent bg-transparent px-1 py-1 text-xs normal-case text-slate-200 focus:border-emerald-600 focus:bg-[#0b0f19] focus:outline-none"
+                                          />
+                                        )}
                                       </td>
                                     ))}
                                   </tr>
@@ -1821,6 +2107,62 @@ export default function WarehouseStaffPortal() {
                               </tbody>
                             </table>
                           </div>
+                          {inputQuantityTotal && (
+                            <div className="border-t border-slate-800 px-4 py-3 text-right">
+                              <span className="text-xs font-bold text-amber-300">
+                                Total Input Quantity: {inputQuantityTotal}
+                              </span>
+                            </div>
+                          )}
+                          {table.outputColumns.length > 0 && table.outputRows.length > 0 && (
+                            <div className="border-t border-slate-800">
+                              <div className="border-b border-slate-800 px-4 py-3">
+                                <h3 className="text-xs font-bold normal-case text-white">
+                                  Outputs (Production)
+                                </h3>
+                              </div>
+                              <div className="max-h-[50vh] overflow-auto">
+                                <table className="min-w-full text-left text-xs text-slate-300">
+                                  <thead className="sticky top-0 z-10 bg-[#0b0f19] text-slate-300">
+                                    <tr>
+                                      {table.outputColumns.map((column) => (
+                                        <th
+                                          key={`output-header-${column}`}
+                                          className="min-w-40 border-b border-slate-700 p-3 font-semibold"
+                                        >
+                                          {column}
+                                        </th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-800">
+                                    {table.outputRows.map((row, rowIndex) => (
+                                      <tr
+                                        key={`output-row-${rowIndex}`}
+                                        className="hover:bg-slate-800/40"
+                                      >
+                                        {table.outputColumns.map((column) => (
+                                          <td
+                                            key={`output-${rowIndex}-${column}`}
+                                            className="min-w-40 p-3 normal-case text-slate-200"
+                                          >
+                                            {row[column] ?? ""}
+                                          </td>
+                                        ))}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                                  {outputQuantityTotal && (
+                                    <div className="border-t border-slate-800 px-4 py-3 text-right">
+                                      <span className="text-xs font-bold text-emerald-300">
+                                        Total Output Quantity: {outputQuantityTotal}
+                                      </span>
+                                    </div>
+                                  )}
+                            </div>
+                          )}
                         </section>
                       );
                     })}
