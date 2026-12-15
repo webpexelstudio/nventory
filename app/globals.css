@@ -50,6 +50,36 @@ body {
   background-color: #d4dde8;
 }
 
+.production-sheet-page {
+  background-color: #e1e8ef;
+}
+
+.production-sheet-page [class~="bg-[#0b0f19]"] {
+  background-color: #d7e1eb;
+}
+
+.production-sheet-page [class~="bg-[#121827]"] {
+  background-color: #f5f8fb;
+}
+
+.production-sheet-page [class~="bg-slate-900"],
+.production-sheet-page [class~="bg-slate-900/80"],
+.production-sheet-page [class~="bg-slate-900/60"],
+.production-sheet-page [class~="bg-slate-800/60"],
+.production-sheet-page [class~="bg-slate-800/50"],
+.production-sheet-page [class~="bg-slate-800/40"],
+.production-sheet-page [class~="bg-slate-800/30"] {
+  background-color: #cbd6e2;
+}
+
+.production-sheet-page [class~="bg-slate-800"] {
+  background-color: #d3dde8;
+}
+
+.production-sheet-page [class~="bg-slate-700"] {
+  background-color: #b8c5d3;
+}
+
 [class~="text-slate-100"] {
   color: #0f172a;
 }

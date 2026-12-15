@@ -8,11 +8,21 @@ import autoTable from "jspdf-autotable";
 import { supabase } from "@/lib/supabase";
 
 const HOUR_SLOTS = [
-  "09:00", "10:00", "11:00", "12:00", "13:00",
-  "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00",
+  "10:00", "11:00", "12:00", "13:00", "15:00", "16:00", "17:00", "18:00", "19:00",
 ];
 
 type OptionType = "room" | "incharge";
+type TrendPeriod = "daily" | "weekly" | "monthly";
+
+interface ProductionTrendPoint {
+  key: string;
+  label: string;
+  production: number;
+  productionWithTarget: number;
+  target: number;
+  reportCount: number;
+  targetReportCount: number;
+}
 
 interface ProductionOption {
   id: string;
@@ -21,10 +31,23 @@ interface ProductionOption {
   assigned_incharge?: string | null;
 }
 
+interface ProductionParty {
+  id: string;
+  name: string;
+}
+
+interface ProductionProduct {
+  id: string;
+  party_id: string;
+  product_name: string;
+}
+
 interface ProductionRow {
   incharge_name: string;
   room_number?: number | null;
+  party_id?: string | null;
   party_name?: string;
+  product_id?: string | null;
   filling_request_id?: string;
   requested_pcs?: number;
   remaining_pcs?: number;
@@ -53,6 +76,8 @@ interface ProductionSheet {
 
 interface FillingPurchaseOrder {
   id: string;
+  party_id: string | null;
+  product_id: string | null;
   room_number: number | null;
   party_name: string;
   product_name: string;
@@ -109,6 +134,34 @@ const reportTotal = (report: ProductionSheet) =>
 
 const reportCartons = (report: ProductionSheet) =>
   (report.rows ?? []).reduce((total, row) => total + (rowCartons(row) ?? 0), 0);
+
+const parseReportDate = (date: string) => {
+  const [year, month, day] = date.split("-").map(Number);
+  if (!year || !month || !day) return null;
+  return new Date(year, month - 1, day);
+};
+
+const dateKey = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+const startOfWeek = (date: Date) => {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  return start;
+};
+
+const trendBucketKey = (date: Date, period: TrendPeriod) => {
+  if (period === "monthly") return dateKey(new Date(date.getFullYear(), date.getMonth(), 1)).slice(0, 7);
+  return dateKey(period === "weekly" ? startOfWeek(date) : date);
+};
+
+const trendBucketLabel = (date: Date, period: TrendPeriod) => {
+  if (period === "monthly") {
+    return date.toLocaleDateString(undefined, { month: "short", year: "numeric" });
+  }
+  const label = date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return period === "weekly" ? `Week of ${label}` : label;
+};
 
 const formatDay = (date: string) =>
   date ? new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: "long" }) : "";
@@ -171,7 +224,15 @@ const optionLabel: Record<OptionType, string> = {
 export default function ProductionSheetPage() {
   const [reports, setReports] = useState<ProductionSheet[]>([]);
   const [options, setOptions] = useState<ProductionOption[]>([]);
+  const [parties, setParties] = useState<ProductionParty[]>([]);
+  const [products, setProducts] = useState<ProductionProduct[]>([]);
   const [reportDate, setReportDate] = useState(today());
+  const [trendPeriod, setTrendPeriod] = useState<TrendPeriod>("daily");
+  const [trendCounts, setTrendCounts] = useState<Record<TrendPeriod, string>>({
+    daily: "7",
+    weekly: "8",
+    monthly: "12",
+  });
   const [fillingPODate, setFillingPODate] = useState("");
   const [fillingPOCount, setFillingPOCount] = useState<number | null>(null);
   const [loadingFillingPOs, setLoadingFillingPOs] = useState(false);
@@ -252,14 +313,94 @@ export default function ProductionSheetPage() {
     );
   }, [reports, rows, savedProductionForRequest]);
 
+  const trendCountInput = trendCounts[trendPeriod];
+  const parsedTrendCount = Number(trendCountInput);
+  const trendCountIsValid =
+    Number.isInteger(parsedTrendCount) && parsedTrendCount >= 1 && parsedTrendCount <= 366;
+  const defaultTrendCount = trendPeriod === "daily" ? 7 : trendPeriod === "weekly" ? 8 : 12;
+  const trendCount = trendCountIsValid ? parsedTrendCount : defaultTrendCount;
+
+  const productionTrend = useMemo(() => {
+    const periodCount = trendCount;
+    const currentDate = parseReportDate(today()) ?? new Date();
+    let firstDate: Date;
+
+    if (trendPeriod === "daily") {
+      firstDate = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate() - periodCount + 1);
+    } else if (trendPeriod === "weekly") {
+      const currentWeek = startOfWeek(currentDate);
+      firstDate = new Date(currentWeek.getFullYear(), currentWeek.getMonth(), currentWeek.getDate() - (periodCount - 1) * 7);
+    } else {
+      firstDate = new Date(currentDate.getFullYear(), currentDate.getMonth() - periodCount + 1, 1);
+    }
+
+    const points = Array.from({ length: periodCount }, (_, index): ProductionTrendPoint => {
+      const date = trendPeriod === "monthly"
+        ? new Date(firstDate.getFullYear(), firstDate.getMonth() + index, 1)
+        : new Date(firstDate.getFullYear(), firstDate.getMonth(), firstDate.getDate() + index * (trendPeriod === "weekly" ? 7 : 1));
+      return {
+        key: trendBucketKey(date, trendPeriod),
+        label: trendBucketLabel(date, trendPeriod),
+        production: 0,
+        productionWithTarget: 0,
+        target: 0,
+        reportCount: 0,
+        targetReportCount: 0,
+      };
+    });
+    const pointsByKey = new Map(points.map((point) => [point.key, point]));
+
+    for (const report of reports) {
+      const reportDate = parseReportDate(report.report_date);
+      if (!reportDate) continue;
+      const point = pointsByKey.get(trendBucketKey(reportDate, trendPeriod));
+      if (!point) continue;
+
+      const production = reportTotal(report);
+      const target = Number(report.daily_target) || 0;
+      point.production += production;
+      point.reportCount += 1;
+      if (target > 0) {
+        point.productionWithTarget += production;
+        point.target += target;
+        point.targetReportCount += 1;
+      }
+    }
+
+    return points;
+  }, [reports, trendCount, trendPeriod]);
+
+  const productionTrendSummary = useMemo(() => productionTrend.reduce(
+    (summary, point) => ({
+      production: summary.production + point.production,
+      productionWithTarget: summary.productionWithTarget + point.productionWithTarget,
+      target: summary.target + point.target,
+      targetReportCount: summary.targetReportCount + point.targetReportCount,
+    }),
+    { production: 0, productionWithTarget: 0, target: 0, targetReportCount: 0 },
+  ), [productionTrend]);
+  const productionTrendVariance = productionTrendSummary.target > 0
+    ? productionTrendSummary.productionWithTarget - productionTrendSummary.target
+    : null;
+  const productionTrendMax = Math.max(
+    1,
+    ...productionTrend.flatMap((point) => [point.production, point.target]),
+  );
+  const formatTrendValue = (value: number) =>
+    new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value);
+
   const fetchData = useCallback(async () => Promise.all([
       supabase.from("production_data_sheets").select("*").order("report_date", { ascending: false }).order("updated_at", { ascending: false }),
       supabase.from("production_sheet_options").select("*").order("name"),
+      supabase.from("parties").select("id, name").order("name"),
+      supabase.from("products").select("id, party_id, product_name").order("product_name"),
     ]), []);
 
   const applyFetchedData = useCallback((
     reportsResult: Awaited<ReturnType<typeof fetchData>>[0],
     optionsResult: Awaited<ReturnType<typeof fetchData>>[1],
+    partiesResult: Awaited<ReturnType<typeof fetchData>>[2],
+    productsResult: Awaited<ReturnType<typeof fetchData>>[3],
   ) => {
     setError(null);
     if (reportsResult.error || optionsResult.error) {
@@ -286,6 +427,16 @@ export default function ProductionSheetPage() {
     }
     setReports((reportsResult.data ?? []) as ProductionSheet[]);
     setOptions((optionsResult.data ?? []) as ProductionOption[]);
+    if (partiesResult.error || productsResult.error) {
+      const details = [partiesResult.error, productsResult.error]
+        .filter(Boolean)
+        .map((item) => item?.message)
+        .join("; ");
+      setError(`Party/product lists could not be loaded: ${details}`);
+    } else {
+      setParties((partiesResult.data ?? []) as ProductionParty[]);
+      setProducts((productsResult.data ?? []) as ProductionProduct[]);
+    }
     setLoading(false);
   }, []);
 
@@ -382,7 +533,7 @@ export default function ProductionSheetPage() {
     try {
       const { data, error: fillingPOError } = await supabase
         .from("filling_requests")
-        .select("id, room_number, party_name, product_name, pcs_requested, batch_no, retail_price, mfg_date, exp_date, pack_size, pack_unit, master_carton_count, master_carton_pcs")
+        .select("id, party_id, product_id, room_number, party_name, product_name, pcs_requested, batch_no, retail_price, mfg_date, exp_date, pack_size, pack_unit, master_carton_count, master_carton_pcs")
         .eq("required_date", date)
         .order("created_at", { ascending: true });
 
@@ -397,7 +548,9 @@ export default function ProductionSheetPage() {
           requested_pcs: order.pcs_requested,
           incharge_name: getRoomIncharge(order.room_number) || (order.room_number == null ? productionIncharge : ""),
           room_number: order.room_number,
+          party_id: order.party_id,
           party_name: order.party_name,
+          product_id: order.product_id,
           product_name: [
             order.product_name,
             order.pack_size ? `${order.pack_size} ${order.pack_unit || "ML"}` : "",
@@ -571,7 +724,7 @@ export default function ProductionSheetPage() {
     const doc = new jsPDF({ orientation: "landscape", unit: "mm" });
     const total = reportTotal(report);
     const pageWidth = doc.internal.pageSize.getWidth();
-    const hourlyHeaders = HOUR_SLOTS.map((hour) => hour === "14:00" ? "BREAK" : hour);
+    const hourlyHeaders = HOUR_SLOTS;
     const body = (report.rows ?? []).map((row, index) => [
       index + 1,
       row.incharge_name || "-",
@@ -585,7 +738,7 @@ export default function ProductionSheetPage() {
       row.carton_no || "-",
       row.pcs_per_carton || "-",
       row.pcs_weight || "-",
-      ...HOUR_SLOTS.map((hour) => hour === "14:00" ? "BREAK" : row.hourly?.[hour] || "-"),
+      ...HOUR_SLOTS.map((hour) => row.hourly?.[hour] || "-"),
       rowTotal(row).toLocaleString(),
       row.requested_pcs == null ? "-" : row.requested_pcs.toLocaleString(),
       row.remaining_pcs == null ? "-" : row.remaining_pcs.toLocaleString(),
@@ -656,7 +809,7 @@ export default function ProductionSheetPage() {
   };
 
   return (
-    <main className="min-h-screen bg-[#0b0f19] p-3 font-sans text-slate-100 sm:p-6">
+    <main className="production-sheet-page min-h-screen bg-[#0b0f19] p-3 font-sans text-slate-100 sm:p-6">
       <div className="mx-auto max-w-[1700px] space-y-5">
         <header className="flex flex-col justify-between gap-4 border-b border-slate-800 pb-4 sm:flex-row sm:items-center">
           <div>
@@ -714,7 +867,7 @@ export default function ProductionSheetPage() {
                   ? `Loading Filling POs for ${fillingPODate}…`
                   : fillingPOCount !== null
                     ? `${fillingPOCount} Filling PO${fillingPOCount === 1 ? "" : "s"} loaded for ${fillingPODate}.`
-                    : "Choose a Filling PO date to load each request as its own product row. Room-specific filling incharges are filled from the room assignments below."} Hourly cells accept quantities or notes such as STICKER / -; numeric values are totaled. Cartons made = total pcs ÷ pcs per carton.
+                    : "Choose a Filling PO date to load each request as its own product row. For manual rows, select a party first to see its products."} Room-specific filling incharges are filled from the room assignments below. Hourly cells accept quantities or notes such as STICKER / -; numeric values are totaled. Cartons made = total pcs ÷ pcs per carton.
               </p>
             </div>
             <button type="button" onClick={() => setRows((current) => [...current, { ...emptyRow(), incharge_name: productionIncharge }])} className="rounded-lg bg-emerald-700 px-3 py-2 text-xs font-bold hover:bg-emerald-600">+ Add product row</button>
@@ -725,13 +878,31 @@ export default function ProductionSheetPage() {
               <thead className="bg-slate-800 text-slate-200">
                 <tr>
                   <th className="p-2">#</th><th className="p-2">Filling incharge</th><th className="p-2">Room</th><th className="p-2">Party</th><th className="p-2">Product name & size</th><th className="p-2">Batch no</th><th className="p-2">Retail price</th><th className="p-2">MFG</th><th className="p-2">EXP</th><th className="p-2">C/No</th><th className="p-2">P/Carton</th><th className="p-2">P/C weight</th>
-                  {HOUR_SLOTS.map((hour) => <th key={hour} className={`min-w-20 p-2 text-center ${hour === "14:00" ? "bg-blue-900/70" : ""}`}>{hour === "14:00" ? "2 PM BREAK" : `${Number(hour.slice(0, 2)) % 12 || 12}:00 ${Number(hour.slice(0, 2)) < 12 ? "AM" : "PM"}`}</th>)}
+                  {HOUR_SLOTS.map((hour) => <th key={hour} className="min-w-20 p-2 text-center">{`${Number(hour.slice(0, 2)) % 12 || 12}:00 ${Number(hour.slice(0, 2)) < 12 ? "AM" : "PM"}`}</th>)}
                   <th className="p-2 text-right">Total pcs</th><th className="p-2 text-right">PO qty</th><th className="p-2 text-right">Remaining pcs</th><th className="p-2 text-right">Cartons made</th><th className="p-2">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row, index) => (
-                  <tr key={index} className="border-t border-slate-800 align-top">
+                {rows.map((row, index) => {
+                  const partyForRow = parties.find((party) => party.id === row.party_id)
+                    ?? parties.find((party) =>
+                      party.name.trim().toLowerCase() === row.party_name?.trim().toLowerCase(),
+                    );
+                  const rowPartyId = partyForRow?.id ?? "";
+                  const rowPartyValue = rowPartyId || (row.party_name ? `legacy-party:${index}` : "");
+                  const rowProducts = products.filter((product) => product.party_id === rowPartyId);
+                  const productForRow = rowProducts.find((product) => product.id === row.product_id)
+                    ?? rowProducts.find((product) =>
+                      product.product_name.trim().toLowerCase() === row.product_name.trim().toLowerCase(),
+                    )
+                    ?? rowProducts
+                      .filter((product) => row.product_name.trim().toLowerCase().startsWith(`${product.product_name.trim().toLowerCase()} `))
+                      .sort((first, second) => second.product_name.length - first.product_name.length)[0];
+                  const rowProductId = productForRow?.id ?? "";
+                  const rowProductValue = rowProductId || (row.product_name ? `legacy-product:${index}` : "");
+
+                  return (
+                    <tr key={index} className="border-t border-slate-800 align-top">
                     <td className="p-2 text-slate-400">{index + 1}</td>
                     <td className="p-1">
                       <select
@@ -747,8 +918,61 @@ export default function ProductionSheetPage() {
                       </select>
                     </td>
                     <td className="p-2">{row.room_number ? `Room ${row.room_number}` : "—"}</td>
-                    <td className="p-2">{row.party_name || "—"}</td>
-                    <td className="p-1"><input required aria-label={`Row ${index + 1} product name`} value={row.product_name} onChange={(event) => updateRow(index, { product_name: event.target.value })} className="w-44 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
+                    <td className="p-1">
+                      <select
+                        required
+                        aria-label={`Row ${index + 1} party`}
+                        value={rowPartyValue}
+                        onChange={(event) => {
+                          const party = parties.find((option) => option.id === event.target.value);
+                          updateRow(index, {
+                            party_id: party?.id ?? "",
+                            party_name: party?.name ?? "",
+                            product_id: "",
+                            product_name: "",
+                            filling_request_id: undefined,
+                            requested_pcs: undefined,
+                            remaining_pcs: undefined,
+                          });
+                        }}
+                        className="w-32 rounded border border-slate-700 bg-[#0b0f19] p-2"
+                      >
+                        <option value="">-- Select party --</option>
+                        {!partyForRow && rowPartyValue && <option value={rowPartyValue}>{row.party_name}</option>}
+                        {parties.map((party) => (
+                          <option key={party.id} value={party.id}>{party.name}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="p-1">
+                      <select
+                        required
+                        aria-label={`Row ${index + 1} product`}
+                        value={rowProductValue}
+                        disabled={!rowPartyId}
+                        onChange={(event) => {
+                          const product = rowProducts.find((option) => option.id === event.target.value);
+                          updateRow(index, {
+                            product_id: product?.id ?? "",
+                            product_name: product?.product_name ?? "",
+                            filling_request_id: undefined,
+                            requested_pcs: undefined,
+                            remaining_pcs: undefined,
+                          });
+                        }}
+                        className="w-44 rounded border border-slate-700 bg-[#0b0f19] p-2 disabled:opacity-60"
+                      >
+                        <option value="">-- Select product --</option>
+                        {!productForRow && rowProductValue && <option value={rowProductValue}>{row.product_name}</option>}
+                        {rowProducts.map((product) => (
+                          <option key={product.id} value={product.id}>
+                            {product.id === rowProductId && row.product_name.trim().toLowerCase() !== product.product_name.trim().toLowerCase()
+                              ? row.product_name
+                              : product.product_name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
                     <td className="p-1"><input value={row.batch_no} onChange={(event) => updateRow(index, { batch_no: event.target.value })} className="w-24 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input value={row.retail_price} onChange={(event) => updateRow(index, { retail_price: event.target.value })} className="w-24 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input type="date" value={row.mfg_date} onChange={(event) => updateRow(index, { mfg_date: event.target.value })} className="w-32 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
@@ -757,10 +981,8 @@ export default function ProductionSheetPage() {
                     <td className="p-1"><input type="number" min="0" value={row.pcs_per_carton} onChange={(event) => updateRow(index, { pcs_per_carton: event.target.value })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input value={row.pcs_weight} onChange={(event) => updateRow(index, { pcs_weight: event.target.value })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     {HOUR_SLOTS.map((hour) => (
-                      <td key={hour} className={`p-1 ${hour === "14:00" ? "bg-blue-950/50" : ""}`}>
-                        {hour === "14:00"
-                          ? <span className="block p-2 text-center text-slate-500">BREAK</span>
-                          : <input aria-label={`Row ${index + 1} ${hour}`} value={row.hourly[hour] ?? ""} onChange={(event) => updateRow(index, { hourly: { ...row.hourly, [hour]: event.target.value } })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2 text-right" />}
+                      <td key={hour} className="p-1">
+                        <input aria-label={`Row ${index + 1} ${hour}`} value={row.hourly[hour] ?? ""} onChange={(event) => updateRow(index, { hourly: { ...row.hourly, [hour]: event.target.value } })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2 text-right" />
                       </td>
                     ))}
                     <td className="p-2 text-right font-bold text-amber-300">{rowTotal(row).toLocaleString()}</td>
@@ -768,11 +990,12 @@ export default function ProductionSheetPage() {
                     <td className="p-2 text-right font-bold text-cyan-300">{getRemainingForRow(row, index)?.toLocaleString() ?? "—"}</td>
                     <td className="p-2 text-right font-bold text-cyan-300">{rowCartons(row) === null ? "—" : formatCartons(rowCartons(row) ?? 0)}</td>
                     <td className="p-1"><button type="button" disabled={rows.length === 1} onClick={() => setRows((current) => current.filter((_, rowIndex) => rowIndex !== index))} className="rounded border border-rose-800 px-2 py-2 text-rose-300 disabled:opacity-40">Remove</button></td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
                 <tr className="border-t border-slate-600 bg-blue-950/70 font-bold">
                   <td colSpan={12} className="p-2 text-right">HOURLY TOTAL</td>
-                  {hourlyTotals.map((total, index) => <td key={HOUR_SLOTS[index]} className="p-2 text-right">{HOUR_SLOTS[index] === "14:00" ? "BREAK" : total.toLocaleString()}</td>)}
+                  {hourlyTotals.map((total, index) => <td key={HOUR_SLOTS[index]} className="p-2 text-right">{total.toLocaleString()}</td>)}
                   <td className="p-2 text-right text-amber-300">{totalProduction.toLocaleString()}</td>
                   <td colSpan={2} /><td className="p-2 text-right text-cyan-300">{formatCartons(rows.reduce((total, row) => total + (rowCartons(row) ?? 0), 0))}</td><td />
                 </tr>
@@ -787,6 +1010,169 @@ export default function ProductionSheetPage() {
             <button type="submit" disabled={saving} className="rounded-lg bg-cyan-700 px-5 py-2.5 text-sm font-bold hover:bg-cyan-600 disabled:opacity-50">{saving ? "Saving..." : editingId ? "Update sheet" : "Save sheet"}</button>
           </div>
         </form>
+
+        <section className="space-y-4 rounded-xl border border-slate-800 bg-[#121827] p-4 sm:p-6">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold">Production performance</h2>
+              <p className="text-xs text-slate-400">
+                Compare production with targets over the last {trendCount} {trendPeriod === "daily" ? "days" : trendPeriod === "weekly" ? "weeks" : "months"}.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <label className="text-xs font-semibold text-slate-300">
+                Report period
+                <select
+                  value={trendPeriod}
+                  onChange={(event) => setTrendPeriod(event.target.value as TrendPeriod)}
+                  className="mt-1 block min-w-32 rounded-lg border border-slate-700 bg-[#0b0f19] p-2 text-sm text-slate-200"
+                >
+                  <option value="daily">Daily</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="monthly">Monthly</option>
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-slate-300">
+                Show last {trendPeriod === "daily" ? "days" : trendPeriod === "weekly" ? "weeks" : "months"}
+                <input
+                  type="number"
+                  min="1"
+                  max="366"
+                  step="1"
+                  value={trendCountInput}
+                  onChange={(event) => setTrendCounts((current) => ({
+                    ...current,
+                    [trendPeriod]: event.target.value,
+                  }))}
+                  aria-invalid={!trendCountIsValid}
+                  className="mt-1 block w-28 rounded-lg border border-slate-700 bg-[#0b0f19] p-2 text-sm text-slate-200"
+                />
+              </label>
+            </div>
+          </div>
+          {!trendCountIsValid && (
+            <p role="status" className="text-xs font-semibold text-rose-700">
+              Enter a whole number from 1 to 366.
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="rounded-lg border border-slate-700 bg-white/70 p-3">
+              <p className="text-xs text-slate-500">Total produced</p>
+              <p className="mt-1 text-xl font-extrabold text-cyan-800">
+                {productionTrendSummary.production.toLocaleString()} pcs
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-white/70 p-3">
+              <p className="text-xs text-slate-500">Total target</p>
+              <p className="mt-1 text-xl font-extrabold text-slate-700">
+                {productionTrendSummary.target > 0
+                  ? `${productionTrendSummary.target.toLocaleString()} pcs`
+                  : "Not set"}
+              </p>
+            </div>
+            <div className="rounded-lg border border-slate-700 bg-white/70 p-3">
+              <p className="text-xs text-slate-500">Compared with target</p>
+              {productionTrendVariance === null ? (
+                <p className="mt-1 text-sm font-bold text-slate-600">Set daily targets to compare</p>
+              ) : (
+                <p className={`mt-1 text-xl font-extrabold ${
+                  productionTrendVariance > 0
+                    ? "text-emerald-700"
+                    : productionTrendVariance < 0
+                      ? "text-rose-700"
+                      : "text-slate-700"
+                }`}>
+                  {productionTrendVariance > 0
+                    ? `Above by ${productionTrendVariance.toLocaleString()} pcs`
+                    : productionTrendVariance < 0
+                      ? `Below by ${Math.abs(productionTrendVariance).toLocaleString()} pcs`
+                      : "On target"}
+                </p>
+              )}
+              {productionTrendSummary.targetReportCount > 0 && (
+                <p className="mt-1 text-[10px] text-slate-500">
+                  Compared across {productionTrendSummary.targetReportCount} sheet{productionTrendSummary.targetReportCount === 1 ? "" : "s"} with a target
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-700 bg-slate-50 p-3">
+            <div className="mb-3 flex flex-wrap items-center gap-4 text-xs font-semibold text-slate-600">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded-sm bg-cyan-700" /> Production
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-3 w-3 rounded-sm bg-slate-500" /> Target
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <div
+                className="flex items-end gap-2"
+                style={{ minWidth: `${Math.max(680, productionTrend.length * 64)}px` }}
+              >
+                {productionTrend.map((point) => {
+                  const variance = point.target > 0
+                    ? point.productionWithTarget - point.target
+                    : null;
+                  const productionHeight = point.production > 0
+                    ? `${Math.max(2, (point.production / productionTrendMax) * 100)}%`
+                    : "0%";
+                  const targetHeight = point.target > 0
+                    ? `${Math.max(2, (point.target / productionTrendMax) * 100)}%`
+                    : "0%";
+
+                  return (
+                    <div key={point.key} className="flex min-w-0 flex-1 flex-col items-center text-center">
+                      <span className="mb-1 text-[10px] text-slate-500">
+                        {point.reportCount ? `${point.reportCount} sheet${point.reportCount === 1 ? "" : "s"}` : "No data"}
+                      </span>
+                      <div className="flex h-40 w-full items-end justify-center gap-1 border-b border-slate-300">
+                        <div
+                          aria-label={`Production ${point.production.toLocaleString()} pcs`}
+                          title={`Production: ${point.production.toLocaleString()} pcs`}
+                          className="w-5 rounded-t bg-cyan-700"
+                          style={{ height: productionHeight, minHeight: point.production > 0 ? 2 : 0 }}
+                        />
+                        <div
+                          aria-label={`Target ${point.target.toLocaleString()} pcs`}
+                          title={`Target: ${point.target.toLocaleString()} pcs`}
+                          className="w-5 rounded-t bg-slate-500"
+                          style={{ height: targetHeight, minHeight: point.target > 0 ? 2 : 0 }}
+                        />
+                      </div>
+                      <span className="mt-1 text-[10px] font-semibold text-slate-700">{point.label}</span>
+                      <span className="text-[10px] text-slate-500">
+                        P {formatTrendValue(point.production)} · T {formatTrendValue(point.target)}
+                      </span>
+                      <span className={`min-h-4 text-[10px] font-semibold ${
+                        variance === null
+                          ? "text-slate-500"
+                          : variance > 0
+                            ? "text-emerald-700"
+                            : variance < 0
+                              ? "text-rose-700"
+                              : "text-slate-600"
+                      }`}>
+                        {variance === null
+                          ? "No target"
+                          : variance > 0
+                            ? `+${formatTrendValue(variance)}`
+                            : variance < 0
+                              ? `-${formatTrendValue(Math.abs(variance))}`
+                              : "On target"}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="mt-3 text-[10px] text-slate-500">
+              Above/below comparison uses only sheets where a daily target was entered. Weeks start on Monday.
+            </p>
+          </div>
+        </section>
 
         {fillingPOBalances.length > 0 && (
           <section className="space-y-3 rounded-xl border border-cyan-900 bg-cyan-950/20 p-4 sm:p-6">
@@ -872,14 +1258,13 @@ export default function ProductionSheetPage() {
               <div className="p-4 sm:p-6">
                 <div className="mb-3 flex items-end justify-between gap-3">
                   <div><h3 className="font-bold text-white">Product breakdown</h3><p className="text-xs text-slate-400">{viewingReport.rows?.length ?? 0} product rows · hourly quantities and notes</p></div>
-                  <span className="text-xs font-semibold text-slate-400">14:00 is the break</span>
                 </div>
                 <div className="overflow-x-auto rounded-xl border border-slate-700">
                   <table className="w-full min-w-[1500px] border-collapse text-left text-xs">
                     <thead className="bg-slate-800 text-slate-300">
                       <tr>
                         <th className="p-2">#</th><th className="p-2">Incharge</th><th className="p-2">Room</th><th className="p-2">Party</th><th className="p-2">Product / size</th><th className="p-2">Batch</th><th className="p-2">Retail</th><th className="p-2">MFG</th><th className="p-2">EXP</th><th className="p-2">C/No</th><th className="p-2">P/Carton</th><th className="p-2">P/C weight</th>
-                        {HOUR_SLOTS.map((hour) => <th key={hour} className={`min-w-20 p-2 text-center ${hour === "14:00" ? "bg-blue-900/70" : ""}`}>{hour === "14:00" ? "BREAK" : hour}</th>)}
+                        {HOUR_SLOTS.map((hour) => <th key={hour} className="min-w-20 p-2 text-center">{hour}</th>)}
                         <th className="p-2 text-right">Total pcs</th><th className="p-2 text-right">PO qty</th><th className="p-2 text-right">Remaining pcs</th><th className="p-2 text-right">Cartons made</th>
                       </tr>
                     </thead>
@@ -887,11 +1272,11 @@ export default function ProductionSheetPage() {
                       {(viewingReport.rows ?? []).map((row, index) => (
                         <tr key={`${row.product_name}-${index}`} className="border-t border-slate-800 text-slate-200">
                           <td className="p-2 text-slate-500">{index + 1}</td><td className="p-2">{row.incharge_name || "—"}</td><td className="p-2">{row.room_number ? `Room ${row.room_number}` : "—"}</td><td className="p-2">{row.party_name || "—"}</td><td className="p-2 font-semibold text-white">{row.product_name || "—"}</td><td className="p-2">{row.batch_no || "—"}</td><td className="p-2">{row.retail_price || "—"}</td><td className="p-2">{row.mfg_date || "—"}</td><td className="p-2">{row.exp_date || "—"}</td><td className="p-2">{row.carton_no || "—"}</td><td className="p-2">{row.pcs_per_carton || "—"}</td><td className="p-2">{row.pcs_weight || "—"}</td>
-                          {HOUR_SLOTS.map((hour) => <td key={hour} className={`p-2 text-center ${hour === "14:00" ? "bg-blue-950/40 text-slate-500" : ""}`}>{hour === "14:00" ? "—" : row.hourly?.[hour] || "—"}</td>)}
+                          {HOUR_SLOTS.map((hour) => <td key={hour} className="p-2 text-center">{row.hourly?.[hour] || "—"}</td>)}
                           <td className="p-2 text-right font-bold text-amber-300">{rowTotal(row).toLocaleString()}</td><td className="p-2 text-right">{row.requested_pcs == null ? "—" : row.requested_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-300">{row.remaining_pcs == null ? "—" : row.remaining_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-300">{rowCartons(row) === null ? "—" : formatCartons(rowCartons(row) ?? 0)}</td>
                         </tr>
                       ))}
-                      {(viewingReport.rows ?? []).length === 0 && <tr><td colSpan={28} className="p-8 text-center text-slate-400">No product rows in this report.</td></tr>}
+                      {(viewingReport.rows ?? []).length === 0 && <tr><td colSpan={12 + HOUR_SLOTS.length + 4} className="p-8 text-center text-slate-400">No product rows in this report.</td></tr>}
                     </tbody>
                   </table>
                 </div>

@@ -265,8 +265,9 @@ export default function FillingInchargePage() {
   const [selectedPrintedPackagingReceiptId, setSelectedPrintedPackagingReceiptId] = useState("");
   const packagingStockLookupSequence = useRef(0);
 
-  const [filterPartyName, setFilterPartyName] = useState("");
+  const [filterPartyId, setFilterPartyId] = useState("");
   const [filterProductName, setFilterProductName] = useState("");
+  const [filterBatchNo, setFilterBatchNo] = useState("");
   const [filterStartDate, setFilterStartDate] = useState("");
   const [filterEndDate, setFilterEndDate] = useState("");
 
@@ -1088,9 +1089,23 @@ export default function FillingInchargePage() {
     doc.save(`${title.toLowerCase().replace(/\s+/g, "_")}_${new Date().toISOString().split("T")[0]}.pdf`);
   };
 
-  const filterRecord = (createdAt?: string, pName?: string, prName?: string) => {
-    if (filterPartyName && pName && !pName.toLowerCase().includes(filterPartyName.toLowerCase())) return false;
-    if (filterProductName && prName && !prName.toLowerCase().includes(filterProductName.toLowerCase())) return false;
+  const selectedFilterParty = partiesList.find((party) => party.id === filterPartyId);
+  const filterRecord = (request: FillingRequest) => {
+    if (selectedFilterParty) {
+      const requestPartyMatches = request.party_id
+        ? request.party_id === selectedFilterParty.id
+        : request.party_name.trim().toLowerCase() === selectedFilterParty.name.trim().toLowerCase();
+      if (!requestPartyMatches) return false;
+    }
+    if (
+      filterProductName &&
+      request.product_name.trim().toLowerCase() !== filterProductName.trim().toLowerCase()
+    ) return false;
+
+    const requestBatchNo = request.batch_no?.trim() || request.req_code?.trim() || "";
+    if (filterBatchNo && requestBatchNo !== filterBatchNo) return false;
+
+    const createdAt = request.created_at || request.requested_at;
     if (createdAt) {
       const itemDate = new Date(createdAt).toISOString().split("T")[0];
       if (filterStartDate && itemDate < filterStartDate) return false;
@@ -1100,8 +1115,34 @@ export default function FillingInchargePage() {
   };
 
   const filteredProductsForSelect = productsList.filter((p) => p.party_id === selectedPartyId);
+  const filterProducts = Array.from(new Set([
+    ...productsList
+      .filter((product) => !selectedFilterParty || product.party_id === selectedFilterParty.id)
+      .map((product) => product.product_name.trim()),
+    ...fillingRequests
+      .filter((request) => !selectedFilterParty || (
+        request.party_id
+          ? request.party_id === selectedFilterParty.id
+          : request.party_name.trim().toLowerCase() === selectedFilterParty.name.trim().toLowerCase()
+      ))
+      .map((request) => request.product_name.trim()),
+  ].filter(Boolean))).sort((a, b) => a.localeCompare(b));
+  const filterBatchNumbers = Array.from(new Set(
+    fillingRequests
+      .filter((request) => {
+        if (selectedFilterParty && !(request.party_id
+          ? request.party_id === selectedFilterParty.id
+          : request.party_name.trim().toLowerCase() === selectedFilterParty.name.trim().toLowerCase())) {
+          return false;
+        }
+        return !filterProductName ||
+          request.product_name.trim().toLowerCase() === filterProductName.trim().toLowerCase();
+      })
+      .map((request) => request.batch_no?.trim() || request.req_code?.trim() || "")
+      .filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
   const filteredRequestsList = fillingRequests.filter((r) =>
-    filterRecord(r.created_at || r.requested_at, r.party_name, r.product_name)
+    filterRecord(r)
   );
 
   const requestedQty = Number(pcsRequested);
@@ -1681,27 +1722,54 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
           </form>
         </div>
 
-        <div className="bg-[#121827] border border-slate-800 p-3 sm:p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bg-[#121827] border border-slate-800 p-3 sm:p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label className="text-[10px] text-slate-400 block mb-1">Filter by Party</label>
-            <input
-              type="text"
-              placeholder="Search Party..."
-              value={filterPartyName}
-              onChange={(e) => setFilterPartyName(e.target.value)}
+            <select
+              value={filterPartyId}
+              onChange={(e) => {
+                setFilterPartyId(e.target.value);
+                setFilterProductName("");
+                setFilterBatchNo("");
+              }}
               className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg p-2 text-xs text-slate-200"
-            />
+            >
+              <option value="">All Parties</option>
+              {partiesList.map((party) => (
+                <option key={party.id} value={party.id}>{party.name}</option>
+              ))}
+            </select>
           </div>
 
           <div>
             <label className="text-[10px] text-slate-400 block mb-1">Filter by Product</label>
-            <input
-              type="text"
-              placeholder="Search Product..."
+            <select
               value={filterProductName}
-              onChange={(e) => setFilterProductName(e.target.value)}
+              onChange={(e) => {
+                setFilterProductName(e.target.value);
+                setFilterBatchNo("");
+              }}
               className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg p-2 text-xs text-slate-200"
-            />
+            >
+              <option value="">All Products</option>
+              {filterProducts.map((productName) => (
+                <option key={productName} value={productName}>{productName}</option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] text-slate-400 block mb-1">Filter by Batch No.</label>
+            <select
+              value={filterBatchNo}
+              onChange={(e) => setFilterBatchNo(e.target.value)}
+              className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg p-2 text-xs text-slate-200"
+            >
+              <option value="">All Batches</option>
+              {filterBatchNumbers.map((batchNoOption) => (
+                <option key={batchNoOption} value={batchNoOption}>{batchNoOption}</option>
+              ))}
+            </select>
           </div>
 
           <div>

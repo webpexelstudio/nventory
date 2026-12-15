@@ -36,7 +36,7 @@ const routePermissions: Record<string, AppRole[]> = {
   "/transportation-rent": ["admin", "transport", "transport_filling_requester"],
   "/filling": ["admin", "filling", "warehouse"],
   "/filling-returns": ["admin", "filling", "warehouse", "client"],
-  "/production-sheet": ["admin", "filling"],
+  "/production-sheet": ["admin", "filling", "inventory_viewer"],
   "/client-portal": ["client"],
 };
 
