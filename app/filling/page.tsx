@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
+import { useAppAuth } from "@/components/AuthGate";
 import { supabase } from "@/lib/supabase";
 import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 import { getPartyProductMrpErrorMessage } from "@/lib/party-product-mrp";
@@ -174,6 +175,7 @@ interface FillingRequest {
   master_carton_count?: number | null;
   master_carton_pcs?: number | null;
   master_cartons_required?: number | null;
+  master_carton_option_id?: string | null;
   plan_pcs?: number;
   nigehban_pcs?: number;
   source_warehouse?: string | null;
@@ -219,6 +221,7 @@ const omitAllocationSourceFields = (request: FillingRequest) => {
 };
 
 export default function FillingInchargePage() {
+  const { profile } = useAppAuth();
   const [partiesList, setPartiesList] = useState<Party[]>([]);
   const [productsList, setProductsList] = useState<Product[]>([]);
   const [masterCartonOptions, setMasterCartonOptions] = useState<MasterCartonOption[]>([]);
@@ -242,6 +245,7 @@ export default function FillingInchargePage() {
   const [roomNumber, setRoomNumber] = useState("");
   const [masterCartonCount, setMasterCartonCount] = useState("");
   const [selectedMasterCartonName, setSelectedMasterCartonName] = useState("");
+  const [selectedMasterCartonOptionId, setSelectedMasterCartonOptionId] = useState("");
   const [masterCartonPcs, setMasterCartonPcs] = useState("");
   const [masterCartonWarehousePartyId, setMasterCartonWarehousePartyId] = useState("");
 
@@ -488,6 +492,7 @@ export default function FillingInchargePage() {
     setWarehousePackagingStockLoading(false);
     setMasterCartonCount("");
     setSelectedMasterCartonName("");
+    setSelectedMasterCartonOptionId("");
     setMasterCartonPcs("");
     setMasterCartonSettingExists(false);
     setMasterCartonSettingError(null);
@@ -560,6 +565,11 @@ export default function FillingInchargePage() {
           setMasterCartonCount(setting ? String(setting.carton_count) : "");
           setMasterCartonPcs(setting?.carton_pcs == null ? "" : String(setting.carton_pcs));
           setMasterCartonSettingExists(Boolean(setting));
+          const matchingCartonOption = masterCartonOptions.find(
+            (option) => option.carton_count === setting?.carton_count
+          );
+          setSelectedMasterCartonOptionId(matchingCartonOption?.id ?? "");
+          setSelectedMasterCartonName(matchingCartonOption?.carton_name ?? "");
         }
       } catch (err) {
         if (lookupSequence === cartonLookupSequence.current) {
@@ -886,6 +896,14 @@ export default function FillingInchargePage() {
     ) {
       return alert("Enter whole numbers greater than zero for carton values.");
     }
+    const requiredCartonQty =
+      cartonPcs !== null && cartonPcs > 0 ? Math.ceil(qty / cartonPcs) : null;
+    if (requiredCartonQty !== null && !selectedMasterCartonOptionId) {
+      return alert("Select a master-carton type so the required cartons can be issued from stock.");
+    }
+    if (requiredCartonQty !== null && !masterCartonWarehousePartyId) {
+      return alert("Select a master-carton warehouse before creating this request.");
+    }
 
     setLoading(true);
     let saveStage = "preparing filling request";
@@ -949,6 +967,7 @@ export default function FillingInchargePage() {
         master_carton_count: effectiveCartonCount,
         master_carton_pcs: resolvedCartonPcs,
         master_cartons_required: requiredMasterCartons,
+        master_carton_option_id: selectedMasterCartonOptionId || null,
         master_carton_warehouse: masterCartonWarehouseParty?.name ?? null,
         master_carton_warehouse_party_id: masterCartonWarehouseParty?.id ?? null,
         party_id: selectedPartyId,
@@ -995,6 +1014,8 @@ export default function FillingInchargePage() {
       setMasterCartonSettingExists(false);
       setMasterCartonSettingError(null);
       setMasterCartonPcs("");
+      setSelectedMasterCartonOptionId("");
+      setSelectedMasterCartonName("");
       const defaultWarehouseId = getDefaultWarehousePartyId(partiesList);
       setMasterCartonWarehousePartyId(defaultWarehouseId);
       setPcsRequested("");
@@ -1236,6 +1257,14 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
           <h1 className="text-xl sm:text-2xl font-extrabold text-white mt-1">Material Requisition & Weight Verification</h1>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+          {profile?.role === "admin" && (
+            <Link
+              href="/admin"
+              className="w-full rounded-xl border border-slate-600 bg-slate-800 px-3 py-2 text-center text-xs font-bold text-slate-200 hover:bg-slate-700 sm:w-auto"
+            >
+              ← Admin Dashboard
+            </Link>
+          )}
           <Link
             href="/filling/mrp"
             className="w-full rounded-xl border border-amber-700/70 bg-amber-950/30 px-3 py-2 text-center text-xs font-bold text-amber-200 hover:bg-amber-900/50 sm:w-auto"
@@ -1402,6 +1431,8 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
                     setWarehousePackagingStockError(null);
                     setWarehousePackagingStockLoading(false);
                     setMasterCartonCount("");
+                    setSelectedMasterCartonName("");
+                    setSelectedMasterCartonOptionId("");
                     setMasterCartonPcs("");
                     setMasterCartonSettingExists(false);
                     setMasterCartonSettingLoading(false);
@@ -1521,15 +1552,17 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
                 <label className="text-xs text-cyan-400 block mb-1">Master Carton</label>
                 <select
                   value={
-                    masterCartonOptions.find((option) =>
+                    selectedMasterCartonOptionId ||
+                    (masterCartonOptions.find((option) =>
                       selectedMasterCartonName
                         ? option.carton_name?.toLowerCase() === selectedMasterCartonName.toLowerCase()
                         : option.carton_count !== null && String(option.carton_count) === masterCartonCount
-                    )?.id ?? (masterCartonSettingExists && masterCartonCount ? `saved:${masterCartonCount}` : "")
+                    )?.id ?? (masterCartonSettingExists && masterCartonCount ? `saved:${masterCartonCount}` : ""))
                   }
                   onChange={(event) => {
                     const option = masterCartonOptions.find((item) => item.id === event.target.value);
                     setMasterCartonSettingError(null);
+                    setSelectedMasterCartonOptionId(option?.id ?? "");
                     if (!option) {
                       setSelectedMasterCartonName("");
                       setMasterCartonCount("");
@@ -1542,7 +1575,7 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
                     }
                   }}
                   onBlur={handleSaveInitialMasterCartonCount}
-                  disabled={!selectedProductId || masterCartonSettingLoading || masterCartonSettingExists}
+                  disabled={!selectedProductId || masterCartonSettingLoading}
                   className="w-full bg-[#0b0f19] border border-slate-800 rounded-lg p-3 text-xs text-white"
                 >
                   <option value="">

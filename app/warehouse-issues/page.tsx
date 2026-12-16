@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useState, useEffect } from "react";
+import Link from "next/link";
+import { useAppAuth } from "@/components/AuthGate";
 import { supabase } from "@/lib/supabase";
 import { subscribeToProductChanges } from "@/lib/subscribe-to-product-changes";
 import * as XLSX from "xlsx";
@@ -210,6 +212,7 @@ const ALL_PARTIES_OPTION = "__all_parties__";
 const ALL_PRODUCTS_OPTION = "__all_products__";
 
 export default function WarehousePortalPage() {
+  const { profile } = useAppAuth();
   const [activeTab, setActiveTab] = useState<"requests" | "returns" | "stock_in" | "master_cartons" | "stock_out" | "balance">("requests");
   const [loading, setLoading] = useState(false);
   const [warehouseDataError, setWarehouseDataError] = useState<string | null>(null);
@@ -1195,12 +1198,22 @@ export default function WarehousePortalPage() {
           </span>
           <h1 className="text-xl sm:text-2xl font-extrabold text-white mt-1">Dispatches, Stock IN/OUT & Balance</h1>
         </div>
-        <button
-          onClick={fetchWarehouseAndMasterData}
-          className="w-full sm:w-auto px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold border border-slate-700 text-center"
-        >
-          🔄 Refresh Warehouse Data
-        </button>
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+          {profile?.role === "admin" && (
+            <Link
+              href="/admin"
+              className="w-full rounded-xl border border-slate-600 bg-slate-800 px-3 py-2 text-center text-xs font-bold text-slate-200 hover:bg-slate-700 sm:w-auto"
+            >
+              ← Admin Dashboard
+            </Link>
+          )}
+          <button
+            onClick={fetchWarehouseAndMasterData}
+            className="w-full sm:w-auto px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold border border-slate-700 text-center"
+          >
+            🔄 Refresh Warehouse Data
+          </button>
+        </div>
       </div>
 
       <div className="max-w-7xl mx-auto space-y-4 sm:space-y-6">

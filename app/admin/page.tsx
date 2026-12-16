@@ -1674,6 +1674,18 @@ export default function AdminPage() {
           >
             Daily Task Tracker
           </Link>
+          <Link
+            href="/filling"
+            className="flex min-h-14 items-center rounded-lg border border-purple-200 bg-purple-50 px-4 py-3 text-sm font-semibold leading-snug text-purple-900 transition hover:border-purple-300 hover:bg-purple-100"
+          >
+            Create Filling Request
+          </Link>
+          <Link
+            href="/warehouse-issues"
+            className="flex min-h-14 items-center rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-semibold leading-snug text-blue-900 transition hover:border-blue-300 hover:bg-blue-100"
+          >
+            Dispatch Requests &amp; Warehouse IN/OUT
+          </Link>
           <span className="flex min-h-14 items-center rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 text-sm font-semibold leading-snug text-slate-600">
             Filling Returns &amp; Damage <span className="ml-1 text-xs font-medium text-slate-500">Coming Soon</span>
           </span>
