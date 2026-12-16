@@ -13,6 +13,7 @@ import autoTable from "jspdf-autotable";
 interface Party {
   id: string;
   name: string;
+  code?: string | null;
 }
 
 interface Product {
@@ -20,6 +21,10 @@ interface Product {
   product_name: string;
   party_id: string;
 }
+
+type MasterDataDraft =
+  | { kind: "party"; id?: string; name: string; code: string }
+  | { kind: "product"; id?: string; name: string; partyId: string };
 
 interface InventoryLog {
   id: string;
@@ -118,6 +123,41 @@ const getPdfQuantityTotal = (
     .join(" + ");
 };
 
+const isManufacturingOrExpiryColumn = (column: string) =>
+  /\bmfg\b|\bexp\b|\bmanufactur(?:e|ed|ing)?\b|\bexpir(?:y|ation|es)?\b/i.test(column);
+
+const formatMonthYear = (value: string) => {
+  const normalizedValue = value.trim();
+  const format = (month: number, year: string) =>
+    month >= 1 && month <= 12 ? `${String(month).padStart(2, "0")}/${year}` : normalizedValue;
+
+  const yearFirstMatch = normalizedValue.match(
+    /\b((?:19|20)\d{2})[-/.](\d{1,2})(?:[-/.]\d{1,2})?\b/
+  );
+  if (yearFirstMatch) return format(Number(yearFirstMatch[2]), yearFirstMatch[1]);
+
+  const monthYearMatch = normalizedValue.match(/\b(\d{1,2})[-/.]((?:19|20)\d{2})\b/);
+  if (monthYearMatch) return format(Number(monthYearMatch[1]), monthYearMatch[2]);
+
+  const dayMonthYearMatch = normalizedValue.match(
+    /\b(\d{1,2})[-/.](\d{1,2})[-/.]((?:19|20)\d{2})\b/
+  );
+  if (dayMonthYearMatch) {
+    const first = Number(dayMonthYearMatch[1]);
+    const second = Number(dayMonthYearMatch[2]);
+    const month = first > 12 ? second : second > 12 ? first : second;
+    return format(month, dayMonthYearMatch[3]);
+  }
+
+  const parsedDate = Date.parse(normalizedValue);
+  if (!Number.isNaN(parsedDate)) {
+    const date = new Date(parsedDate);
+    return format(date.getUTCMonth() + 1, String(date.getUTCFullYear()));
+  }
+
+  return normalizedValue;
+};
+
 export default function WarehouseStaffPortal() {
   const { user } = useAppAuth();
   const [activeTab, setActiveTab] = useState<"balance" | "stock_entry" | "stock_in" | "stock_out" | "pdf_documents" | "transportation_rent">("balance");
@@ -164,6 +204,12 @@ export default function WarehouseStaffPortal() {
   const [movementSubmitting, setMovementSubmitting] = useState(false);
   const [movementError, setMovementError] = useState<string | null>(null);
   const [movementSuccess, setMovementSuccess] = useState<string | null>(null);
+  const [masterDataDraft, setMasterDataDraft] = useState<MasterDataDraft | null>(null);
+  const [masterDataPartyId, setMasterDataPartyId] = useState("");
+  const [masterDataProductId, setMasterDataProductId] = useState("");
+  const [masterDataSaving, setMasterDataSaving] = useState(false);
+  const [masterDataError, setMasterDataError] = useState<string | null>(null);
+  const [masterDataSuccess, setMasterDataSuccess] = useState<string | null>(null);
 
   const actorName = user?.email?.trim() || "office@gmail.com";
 
@@ -235,6 +281,23 @@ export default function WarehouseStaffPortal() {
     () => subscribeToProductChanges(() => void refreshWarehouseData()),
     [refreshWarehouseData]
   );
+
+  useEffect(() => {
+    const channel = supabase
+      .channel(`parties-live-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "parties" }, () => {
+        void refreshWarehouseData();
+      })
+      .subscribe((status, error) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          console.error("Party change subscription issue:", status, error);
+        }
+      });
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [refreshWarehouseData]);
 
   const fetchPdfDocuments = useCallback(async () => {
     setPdfLoading(true);
@@ -635,7 +698,14 @@ export default function WarehouseStaffPortal() {
           .filter(Boolean)
           .join(" ");
       }
-      return [Object.fromEntries(columns.map((column, index) => [column, values[index]]))];
+      return [
+        Object.fromEntries(
+          columns.map((column, index) => [
+            column,
+            isManufacturingOrExpiryColumn(column) ? formatMonthYear(values[index]) : values[index],
+          ])
+        ),
+      ];
     });
 
     let outputColumns: string[] = [];
@@ -672,7 +742,10 @@ export default function WarehouseStaffPortal() {
             ].filter(Boolean).join(" ");
           }
           return Object.fromEntries(
-            outputColumns.map((column, index) => [column, values[index]])
+            outputColumns.map((column, index) => [
+              column,
+              isManufacturingOrExpiryColumn(column) ? formatMonthYear(values[index]) : values[index],
+            ])
           );
         });
     }
@@ -769,8 +842,9 @@ export default function WarehouseStaffPortal() {
     setPdfTables((current) => {
       const table = current[documentId];
       if (!table) return current;
+      const cellValue = isManufacturingOrExpiryColumn(column) ? formatMonthYear(value) : value;
       const rows = table.rows.map((row, index) =>
-        index === rowIndex ? { ...row, [column]: value } : row
+        index === rowIndex ? { ...row, [column]: cellValue } : row
       );
       return { ...current, [documentId]: { ...table, rows } };
     });
@@ -1166,6 +1240,98 @@ export default function WarehouseStaffPortal() {
     return true;
   });
 
+  const openMasterDataEditor = (draft: MasterDataDraft) => {
+    setMasterDataError(null);
+    setMasterDataSuccess(null);
+    setMasterDataDraft(draft);
+  };
+
+  const handleSaveMasterData = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!masterDataDraft || masterDataSaving) return;
+
+    const name = masterDataDraft.name.trim();
+    if (!name) {
+      setMasterDataError(`Enter a ${masterDataDraft.kind} name.`);
+      return;
+    }
+    if (
+      masterDataDraft.kind === "product" &&
+      !partiesList.some((party) => party.id === masterDataDraft.partyId)
+    ) {
+      setMasterDataError("Select a valid party for this product.");
+      return;
+    }
+
+    setMasterDataSaving(true);
+    setMasterDataError(null);
+    setMasterDataSuccess(null);
+    try {
+      if (masterDataDraft.kind === "party") {
+        const code = masterDataDraft.code.trim().toUpperCase() || `CODE-${Date.now()}`;
+        const result = masterDataDraft.id
+          ? await supabase
+              .from("parties")
+              .update({ name, code })
+              .eq("id", masterDataDraft.id)
+              .select("id, name, code")
+              .single()
+          : await supabase
+              .from("parties")
+              .insert({ name, code })
+              .select("id, name, code")
+              .single();
+        if (result.error) throw result.error;
+
+        setPartiesList((current) =>
+          [...current.filter((party) => party.id !== result.data.id), result.data].sort((a, b) =>
+            a.name.localeCompare(b.name)
+          )
+        );
+        setMasterDataSuccess(`Party "${result.data.name}" saved for all users.`);
+      } else {
+        const result = masterDataDraft.id
+          ? await supabase
+              .from("products")
+              .update({ product_name: name, party_id: masterDataDraft.partyId })
+              .eq("id", masterDataDraft.id)
+              .select("id, product_name, party_id")
+              .single()
+          : await supabase
+              .from("products")
+              .insert({ product_name: name, party_id: masterDataDraft.partyId })
+              .select("id, product_name, party_id")
+              .single();
+        if (result.error) throw result.error;
+
+        setProductsList((current) =>
+          [...current.filter((product) => product.id !== result.data.id), result.data].sort((a, b) =>
+            a.product_name.localeCompare(b.product_name)
+          )
+        );
+        setMovementProductId("");
+        setMovementComponentType("");
+        setBalProductId("");
+        setInProductId("");
+        setOutProductId("");
+        setMasterDataSuccess(`Product "${result.data.product_name}" saved for all users.`);
+      }
+
+      setMasterDataDraft(null);
+      await refreshWarehouseData();
+    } catch (error: unknown) {
+      setMasterDataError(
+        error instanceof Error
+          ? error.message
+          : error && typeof error === "object" && "message" in error
+            ? String(error.message)
+            : String(error)
+      );
+    } finally {
+      setMasterDataSaving(false);
+    }
+  };
+
   const handleInventoryMovement = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setMovementError(null);
@@ -1310,6 +1476,112 @@ export default function WarehouseStaffPortal() {
                 Every movement is automatically recorded with your account name in its remarks.
               </p>
             </div>
+
+            <section className="space-y-3 rounded-xl border border-slate-700 bg-[#0b0f19] p-4">
+             <div className="flex flex-wrap items-start justify-between gap-3">
+               <div>
+                 <h3 className="text-xs font-bold text-white">Manage shared parties and products</h3>
+                 <p className="mt-1 text-[10px] text-slate-400">
+                   Changes are saved for everyone using this inventory.
+                 </p>
+               </div>
+               <div className="flex flex-wrap gap-2">
+                 <button
+                   type="button"
+                   onClick={() => openMasterDataEditor({ kind: "party", name: "", code: "" })}
+                   className="rounded-lg bg-emerald-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-emerald-600"
+                 >
+                   Add party
+                 </button>
+                 <button
+                   type="button"
+                   disabled={partiesList.length === 0}
+                   onClick={() =>
+                     openMasterDataEditor({
+                       kind: "product",
+                       name: "",
+                       partyId: partiesList[0]?.id ?? "",
+                     })
+                   }
+                   className="rounded-lg bg-cyan-700 px-3 py-2 text-[10px] font-bold text-white hover:bg-cyan-600 disabled:cursor-not-allowed disabled:opacity-50"
+                 >
+                   Add product
+                 </button>
+               </div>
+             </div>
+             <div className="grid gap-3 sm:grid-cols-2">
+               <div className="flex gap-2">
+                 <select
+                   aria-label="Select party to edit"
+                   value={masterDataPartyId}
+                   onChange={(event) => setMasterDataPartyId(event.target.value)}
+                   className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#121827] p-2 text-xs text-white"
+                 >
+                   <option value="">Select party to edit</option>
+                   {partiesList.map((party) => (
+                     <option key={party.id} value={party.id}>{party.name}</option>
+                   ))}
+                 </select>
+                 <button
+                   type="button"
+                   disabled={!masterDataPartyId}
+                   onClick={() => {
+                     const party = partiesList.find((item) => item.id === masterDataPartyId);
+                     if (party) {
+                       openMasterDataEditor({
+                         kind: "party",
+                         id: party.id,
+                         name: party.name,
+                         code: party.code ?? "",
+                       });
+                     }
+                   }}
+                   className="rounded-lg border border-slate-600 px-3 py-2 text-[10px] font-bold text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+                 >
+                   Edit party
+                 </button>
+               </div>
+               <div className="flex gap-2">
+                 <select
+                   aria-label="Select product to edit"
+                   value={masterDataProductId}
+                   onChange={(event) => setMasterDataProductId(event.target.value)}
+                   className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#121827] p-2 text-xs text-white"
+                 >
+                   <option value="">Select product to edit</option>
+                   {productsList.map((product) => {
+                     const partyName = partiesList.find((party) => party.id === product.party_id)?.name;
+                     return (
+                       <option key={product.id} value={product.id}>
+                         {partyName ? `${partyName} · ` : ""}{product.product_name}
+                       </option>
+                     );
+                   })}
+                 </select>
+                 <button
+                   type="button"
+                   disabled={!masterDataProductId}
+                   onClick={() => {
+                     const product = productsList.find((item) => item.id === masterDataProductId);
+                     if (product) {
+                       openMasterDataEditor({
+                         kind: "product",
+                         id: product.id,
+                         name: product.product_name,
+                         partyId: product.party_id,
+                       });
+                     }
+                   }}
+                   className="rounded-lg border border-slate-600 px-3 py-2 text-[10px] font-bold text-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
+                 >
+                   Edit product
+                 </button>
+               </div>
+             </div>
+             {masterDataSuccess && (
+               <p role="status" className="text-xs text-emerald-300">{masterDataSuccess}</p>
+             )}
+            </section>
 
             {movementError && (
               <p role="alert" className="rounded-lg border border-rose-700/50 bg-rose-950/40 p-3 text-sm text-rose-300 normal-case">
@@ -2174,6 +2446,90 @@ export default function WarehouseStaffPortal() {
         )}
         {activeTab === "transportation_rent" && (
           <TransportationRentPanel mode="viewer" />
+        )}
+        {masterDataDraft && (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4"
+            onClick={(event) => {
+              if (event.target === event.currentTarget && !masterDataSaving) {
+                setMasterDataDraft(null);
+                setMasterDataError(null);
+              }
+            }}
+          >
+            <form
+              onSubmit={handleSaveMasterData}
+              className="w-full max-w-md space-y-4 rounded-2xl border border-slate-700 bg-[#121827] p-6 shadow-2xl"
+            >
+              <h2 className="text-lg font-bold text-white">
+                {masterDataDraft.id ? "Edit" : "Add"} {masterDataDraft.kind}
+              </h2>
+              <label className="block text-xs text-slate-300">
+                {masterDataDraft.kind === "party" ? "Party name" : "Product name"}
+                <input
+                  autoFocus
+                  required
+                  value={masterDataDraft.name}
+                  onChange={(event) =>
+                    setMasterDataDraft({ ...masterDataDraft, name: event.target.value })
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0b0f19] p-2.5 text-sm text-white"
+                />
+              </label>
+              {masterDataDraft.kind === "party" ? (
+                <label className="block text-xs text-slate-300">
+                  Party code (optional)
+                  <input
+                    value={masterDataDraft.code}
+                    onChange={(event) =>
+                      setMasterDataDraft({ ...masterDataDraft, code: event.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0b0f19] p-2.5 text-sm uppercase text-white"
+                  />
+                </label>
+              ) : (
+                <label className="block text-xs text-slate-300">
+                  Party
+                  <select
+                    required
+                    value={masterDataDraft.partyId}
+                    onChange={(event) =>
+                      setMasterDataDraft({ ...masterDataDraft, partyId: event.target.value })
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#0b0f19] p-2.5 text-sm text-white"
+                  >
+                    <option value="">Select party</option>
+                    {partiesList.map((party) => (
+                      <option key={party.id} value={party.id}>{party.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {masterDataError && (
+                <p role="alert" className="text-xs text-rose-300">{masterDataError}</p>
+              )}
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={masterDataSaving}
+                  onClick={() => {
+                    setMasterDataDraft(null);
+                    setMasterDataError(null);
+                  }}
+                  className="w-1/2 rounded-xl bg-slate-700 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={masterDataSaving}
+                  className="w-1/2 rounded-xl bg-emerald-700 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  {masterDataSaving ? "Saving..." : masterDataDraft.id ? "Update" : "Save"}
+                </button>
+              </div>
+            </form>
+          </div>
         )}
       </div>
     </div>

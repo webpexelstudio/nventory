@@ -114,6 +114,31 @@ const today = () => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
 
+const toMonthInputValue = (value: string | null | undefined) => {
+  const normalizedValue = value?.trim() ?? "";
+  const isoDateMatch = normalizedValue.match(/^(\d{4})-(\d{2})(?:-\d{2})?(?:T.*)?$/);
+  if (isoDateMatch) {
+    const month = Number(isoDateMatch[2]);
+    if (month >= 1 && month <= 12) return `${isoDateMatch[1]}-${isoDateMatch[2]}`;
+  }
+
+  const monthYearMatch = normalizedValue.match(/^(\d{1,2})\/((?:19|20)\d{2})$/);
+  if (monthYearMatch) {
+    const month = Number(monthYearMatch[1]);
+    if (month >= 1 && month <= 12) {
+      return `${monthYearMatch[2]}-${String(month).padStart(2, "0")}`;
+    }
+  }
+
+  return normalizedValue;
+};
+
+const formatProductionMonthYear = (value: string | null | undefined) => {
+  const monthValue = toMonthInputValue(value);
+  const match = monthValue.match(/^(\d{4})-(\d{2})$/);
+  return match ? `${match[2]}/${match[1]}` : monthValue;
+};
+
 const numericValue = (value: string) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
@@ -199,8 +224,8 @@ const reportShareText = (report: ProductionSheet) => {
       row.incharge_name ? `Incharge: ${row.incharge_name}` : "",
       row.batch_no ? `Batch: ${row.batch_no}` : "",
       row.retail_price ? `Retail: ${row.retail_price}` : "",
-      row.mfg_date ? `MFG: ${row.mfg_date}` : "",
-      row.exp_date ? `EXP: ${row.exp_date}` : "",
+      row.mfg_date ? `MFG: ${formatProductionMonthYear(row.mfg_date)}` : "",
+      row.exp_date ? `EXP: ${formatProductionMonthYear(row.exp_date)}` : "",
       row.carton_no ? `Carton no: ${row.carton_no}` : "",
       row.pcs_per_carton ? `Pcs/carton: ${row.pcs_per_carton}` : "",
       row.pcs_weight ? `Pcs weight: ${row.pcs_weight}` : "",
@@ -682,8 +707,8 @@ export default function ProductionSheetPage() {
           ].filter(Boolean).join(" "),
           batch_no: order.batch_no ?? "",
           retail_price: order.retail_price == null ? "" : String(order.retail_price),
-          mfg_date: order.mfg_date ?? "",
-          exp_date: order.exp_date ?? "",
+          mfg_date: toMonthInputValue(order.mfg_date),
+          exp_date: toMonthInputValue(order.exp_date),
           carton_no: order.master_carton_count == null ? "" : String(order.master_carton_count),
           pcs_per_carton: order.master_carton_pcs == null ? "" : String(order.master_carton_pcs),
         }))
@@ -705,7 +730,13 @@ export default function ProductionSheetPage() {
     setPackingIncharge(report.packing_incharge);
     setProductionIncharge(report.production_incharge);
     setDailyTarget(String(report.daily_target ?? ""));
-    setRows(report.rows.length ? report.rows : [emptyRow()]);
+    setRows(report.rows.length
+      ? report.rows.map((row) => ({
+        ...row,
+        mfg_date: toMonthInputValue(row.mfg_date),
+        exp_date: toMonthInputValue(row.exp_date),
+      }))
+      : [emptyRow()]);
     setNotice(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -717,13 +748,23 @@ export default function ProductionSheetPage() {
     setNotice(null);
     const savedProductionByRequest = new Map<string, number>();
     const rowsWithRemaining = rows.map((row) => {
-      if (!row.filling_request_id || row.requested_pcs == null) return row;
+      const monthDates = {
+        mfg_date: toMonthInputValue(row.mfg_date),
+        exp_date: toMonthInputValue(row.exp_date),
+      };
+      if (!row.filling_request_id || row.requested_pcs == null) {
+        return { ...row, ...monthDates };
+      }
       const previouslyProduced = savedProductionByRequest.has(row.filling_request_id)
         ? savedProductionByRequest.get(row.filling_request_id) ?? 0
         : savedProductionForRequest(row.filling_request_id);
       const producedIncludingRow = previouslyProduced + rowTotal(row);
       savedProductionByRequest.set(row.filling_request_id, producedIncludingRow);
-      return { ...row, remaining_pcs: Math.max(0, row.requested_pcs - producedIncludingRow) };
+      return {
+        ...row,
+        ...monthDates,
+        remaining_pcs: Math.max(0, row.requested_pcs - producedIncludingRow),
+      };
     });
     const payload = {
       report_date: reportDate,
@@ -916,8 +957,8 @@ export default function ProductionSheetPage() {
           row.product_name || "-",
           row.batch_no || "-",
           row.retail_price || "-",
-          row.mfg_date || "-",
-          row.exp_date || "-",
+          formatProductionMonthYear(row.mfg_date) || "-",
+          formatProductionMonthYear(row.exp_date) || "-",
           row.carton_no || "-",
           row.pcs_per_carton || "-",
           row.pcs_weight || "-",
@@ -1262,8 +1303,8 @@ export default function ProductionSheetPage() {
                     </td>
                     <td className="p-1"><input value={row.batch_no} onChange={(event) => updateRow(index, { batch_no: event.target.value })} className="w-24 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input value={row.retail_price} onChange={(event) => updateRow(index, { retail_price: event.target.value })} className="w-24 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
-                    <td className="p-1"><input type="date" value={row.mfg_date} onChange={(event) => updateRow(index, { mfg_date: event.target.value })} className="w-32 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
-                    <td className="p-1"><input type="date" value={row.exp_date} onChange={(event) => updateRow(index, { exp_date: event.target.value })} className="w-32 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
+                    <td className="p-1"><input type="month" value={toMonthInputValue(row.mfg_date)} onChange={(event) => updateRow(index, { mfg_date: event.target.value })} className="w-32 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
+                    <td className="p-1"><input type="month" value={toMonthInputValue(row.exp_date)} onChange={(event) => updateRow(index, { exp_date: event.target.value })} className="w-32 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input value={row.carton_no} onChange={(event) => updateRow(index, { carton_no: event.target.value })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input type="number" min="0" value={row.pcs_per_carton} onChange={(event) => updateRow(index, { pcs_per_carton: event.target.value })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
                     <td className="p-1"><input value={row.pcs_weight} onChange={(event) => updateRow(index, { pcs_weight: event.target.value })} className="w-20 rounded border border-slate-700 bg-[#0b0f19] p-2" /></td>
@@ -1558,7 +1599,7 @@ export default function ProductionSheetPage() {
                     <tbody>
                       {(viewingReport.rows ?? []).map((row, index) => (
                         <tr key={`${row.product_name}-${index}`} className="border-t border-slate-800 text-slate-200">
-                          <td className="p-2 text-slate-500">{index + 1}</td><td className="p-2">{row.incharge_name || "—"}</td><td className="p-2">{productionRowRoomName(row, viewingReport.room_name)}</td><td className="p-2">{row.party_name || "—"}</td><td className="p-2 font-semibold text-white">{row.product_name || "—"}</td><td className="p-2">{row.batch_no || "—"}</td><td className="p-2">{row.retail_price || "—"}</td><td className="p-2">{row.mfg_date || "—"}</td><td className="p-2">{row.exp_date || "—"}</td><td className="p-2">{row.carton_no || "—"}</td><td className="p-2">{row.pcs_per_carton || "—"}</td><td className="p-2">{row.pcs_weight || "—"}</td>
+                          <td className="p-2 text-slate-500">{index + 1}</td><td className="p-2">{row.incharge_name || "—"}</td><td className="p-2">{productionRowRoomName(row, viewingReport.room_name)}</td><td className="p-2">{row.party_name || "—"}</td><td className="p-2 font-semibold text-white">{row.product_name || "—"}</td><td className="p-2">{row.batch_no || "—"}</td><td className="p-2">{row.retail_price || "—"}</td><td className="p-2">{formatProductionMonthYear(row.mfg_date) || "—"}</td><td className="p-2">{formatProductionMonthYear(row.exp_date) || "—"}</td><td className="p-2">{row.carton_no || "—"}</td><td className="p-2">{row.pcs_per_carton || "—"}</td><td className="p-2">{row.pcs_weight || "—"}</td>
                           {visibleReportHours.map((hour) => <td key={hour} className="p-2 text-center">{row.hourly?.[hour] || "—"}</td>)}
                           <td className="p-2 text-right font-bold text-amber-700">{rowTotal(row).toLocaleString()}</td><td className="p-2 text-right">{row.requested_pcs == null ? "—" : row.requested_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-700">{row.remaining_pcs == null ? "—" : row.remaining_pcs.toLocaleString()}</td><td className="p-2 text-right font-bold text-cyan-700">{rowCartons(row) === null ? "—" : formatCartons(rowCartons(row) ?? 0)}</td>
                         </tr>
