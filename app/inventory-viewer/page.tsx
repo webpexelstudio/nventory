@@ -881,7 +881,7 @@ export default function WarehouseStaffPortal() {
     }
 
     setPdfError(null);
-    const pdf = new jsPDF({ orientation: "landscape", format: "a4" });
+    const pdf = new jsPDF({ orientation: "portrait", format: "a4" });
     const pageWidth = pdf.internal.pageSize.getWidth();
     const margin = 14;
     const warehouseColumn = table.columns.find((column) => column.toLowerCase().includes("warehouse"));
@@ -923,8 +923,8 @@ export default function WarehouseStaffPortal() {
     pdf.setLineWidth(0.7);
     pdf.line(margin, 28, pageWidth - margin, 28);
 
-    const detailY = 44;
-    const detailRowHeight = 8;
+    const detailY = 40;
+    const detailRowHeight = 6;
     const drawFields = (fields: [string, string][], labelX: number, valueX: number) => {
       fields.forEach(([label, value], index) => {
         const y = detailY + index * detailRowHeight;
@@ -939,12 +939,12 @@ export default function WarehouseStaffPortal() {
     drawFields(rightFields, pageWidth / 2 + 2, pageWidth / 2 + 42);
 
     const inputsHeadingY =
-      detailY + Math.max(leftFields.length, rightFields.length, 1) * detailRowHeight + 20;
+      detailY + Math.max(leftFields.length, rightFields.length, 1) * detailRowHeight + 10;
     pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(14);
+    pdf.setFontSize(12);
     pdf.text("Inputs (Consumption)", margin, inputsHeadingY);
     autoTable(pdf, {
-      startY: inputsHeadingY + 10,
+      startY: inputsHeadingY + 6,
       margin: { left: margin, right: margin },
       head: [table.columns],
       body: filteredRows.map((row) => table.columns.map((column) => row[column] ?? "")),
@@ -972,15 +972,15 @@ export default function WarehouseStaffPortal() {
       pdf.text(`Total Input Quantity: ${inputQuantityTotal}`, pageWidth - margin, currentTableEndY + 10, {
         align: "right",
       });
-      currentTableEndY += 14;
+      currentTableEndY += 12;
     }
     if (table.outputColumns.length > 0 && table.outputRows.length > 0) {
-      const outputsHeadingY = currentTableEndY + 16;
+      const outputsHeadingY = currentTableEndY + 10;
       pdf.setFont("helvetica", "normal");
-      pdf.setFontSize(14);
+      pdf.setFontSize(12);
       pdf.text("Outputs (Production)", margin, outputsHeadingY);
       autoTable(pdf, {
-        startY: outputsHeadingY + 10,
+        startY: outputsHeadingY + 6,
         margin: { left: margin, right: margin },
         head: [table.outputColumns],
         body: table.outputRows.map((row) =>
@@ -1010,7 +1010,46 @@ export default function WarehouseStaffPortal() {
         pdf.text(`Total Output Quantity: ${outputQuantityTotal}`, pageWidth - margin, outputTableEndY + 10, {
           align: "right",
         });
+        currentTableEndY = outputTableEndY + 12;
+      } else {
+        currentTableEndY =
+          (pdf as jsPDF & { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY
+          ?? outputsHeadingY + 30;
       }
+    }
+    const warehouseNames = warehouseValue.split(",").map((name) => name.trim()).filter(Boolean);
+    const isNfPackagingWarehouse =
+      warehouseNames.length === 1 &&
+      /\bnf\b/i.test(warehouseNames[0]) &&
+      /packaging/i.test(warehouseNames[0]);
+    if (isNfPackagingWarehouse) {
+      const signatureY = currentTableEndY + 10;
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const needsNewPage = signatureY + 42 > pageHeight - margin;
+      if (needsNewPage) {
+        pdf.addPage();
+      }
+      const sectionY = needsNewPage ? margin : signatureY;
+
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(11);
+      pdf.text("Material Return (if applicable)", margin, sectionY);
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(9);
+      const returnQtyY = sectionY + 13;
+      pdf.text("Return Qty:", margin, returnQtyY);
+      pdf.line(margin + 24, returnQtyY + 1, pageWidth / 2 - 10, returnQtyY + 1);
+      pdf.text("Good Qty:", pageWidth / 2 + 4, returnQtyY);
+      pdf.line(pageWidth / 2 + 25, returnQtyY + 1, pageWidth - margin, returnQtyY + 1);
+
+      const signatureLineY = sectionY + 30;
+      const signatureColumnWidth = (pageWidth - margin * 2) / 3;
+      const signatureLabels = ["Material Issued By", "Material Received By", "Paper Received Sign"];
+      signatureLabels.forEach((label, index) => {
+        const x = margin + index * signatureColumnWidth;
+        pdf.line(x + 2, signatureLineY, x + signatureColumnWidth - 8, signatureLineY);
+        pdf.text(label, x + 2, signatureLineY + 6);
+      });
     }
     pdf.save(`${pdfDocument.name.replace(/\.pdf$/i, "")}_filtered.pdf`);
   };
@@ -1094,7 +1133,7 @@ export default function WarehouseStaffPortal() {
   };
 
   const exportPDF = (title: string, headers: string[], body: ExportCell[][]) => {
-    const doc = new jsPDF();
+    const doc = new jsPDF({ orientation: "portrait", format: "a4" });
     const partyColumn = headers.findIndex((header) =>
       ["party", "party name"].includes(header.toLowerCase().trim())
     );

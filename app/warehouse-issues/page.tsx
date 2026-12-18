@@ -47,6 +47,7 @@ interface FillingRequest {
   master_carton_count?: number | null;
   master_carton_pcs?: number | null;
   master_cartons_required?: number | null;
+  dispatch_tracking_no?: string | null;
   plan_pcs?: number;
   nigehban_pcs?: number;
   source_warehouse?: string | null;
@@ -580,7 +581,7 @@ export default function WarehousePortalPage() {
       setDispatchModalReq(null);
       fetchWarehouseAndMasterData();
     } catch (err: unknown) {
-      alert("Dispatch Error: " + (err instanceof Error ? err.message : String(err)));
+      alert("Dispatch Error: " + getErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -1351,9 +1352,10 @@ export default function WarehousePortalPage() {
                     onClick={() =>
                       exportPDF(
                         "Warehouse Filling Requests Log",
-                        ["Batch No", "Mfg/Exp", "Price", "Party", "Product", "Components", "Pack Size", "Room", "Pcs", "Carton Number", "Pcs/Carton", "Total Cartons Required", "Target Wt", "Scale Wt", "Dates", "Status"],
+                        ["Batch No", "Dispatch Tracking No", "Mfg/Exp", "Price", "Party", "Product", "Components", "Pack Size", "Room", "Pcs", "Carton Number", "Pcs/Carton", "Total Cartons Required", "Target Wt", "Scale Wt", "Dates", "Status"],
                         filteredRequests.map((f) => [
                           f.batch_no || f.req_code || "N/A",
+                          f.dispatch_tracking_no || "Pending warehouse dispatch",
                           `Mfg: ${f.mfg_date}\nExp: ${f.exp_date}`,
                           `Rs. ${f.retail_price || 0}`,
                           f.party_name,
@@ -1402,6 +1404,11 @@ export default function WarehousePortalPage() {
                         <tr key={req.id} className="hover:bg-slate-800/50">
                           <td className="p-3 whitespace-nowrap">
                             <div className="font-mono text-purple-400 font-bold">{req.batch_no || req.req_code}</div>
+                            {req.dispatch_tracking_no && (
+                              <div className="mt-1 font-mono text-[10px] font-bold text-cyan-300">
+                                Dispatch ID: {req.dispatch_tracking_no}
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-400">Mfg: {req.mfg_date} | Exp: {req.exp_date}</div>
                             <div className="text-[10px] text-amber-300 font-bold">Rs. {req.retail_price || 0}</div>
                           </td>

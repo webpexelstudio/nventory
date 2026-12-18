@@ -176,6 +176,7 @@ interface FillingRequest {
   master_carton_pcs?: number | null;
   master_cartons_required?: number | null;
   master_carton_option_id?: string | null;
+  dispatch_tracking_no?: string | null;
   plan_pcs?: number;
   nigehban_pcs?: number;
   source_warehouse?: string | null;
@@ -196,6 +197,16 @@ interface FillingRequest {
   status: "PENDING_WAREHOUSE" | "DISPATCHED_BY_WAREHOUSE" | "RECEIVED_BY_FILLING_INCHARGE" | "RECEIVED_AND_VERIFIED";
   created_at?: string;
   components?: ComponentWeightItem[];
+}
+
+interface FillingBatchTrackerEntry {
+  id: string;
+  party_id: string;
+  product_id: string;
+  party_name: string;
+  product_name: string;
+  batch_no: string;
+  created_at: string;
 }
 
 const getRequiredMasterCartonCount = (request: FillingRequest) =>
@@ -227,6 +238,8 @@ export default function FillingInchargePage() {
   const [masterCartonOptions, setMasterCartonOptions] = useState<MasterCartonOption[]>([]);
   const [masterCartonOptionsError, setMasterCartonOptionsError] = useState<string | null>(null);
   const [fillingRequests, setFillingRequests] = useState<FillingRequest[]>([]);
+  const [trackedBatchEntries, setTrackedBatchEntries] = useState<FillingBatchTrackerEntry[]>([]);
+  const [trackedBatchEntriesError, setTrackedBatchEntriesError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [masterCartonSettingExists, setMasterCartonSettingExists] = useState(false);
   const [masterCartonSettingLoading, setMasterCartonSettingLoading] = useState(false);
@@ -324,6 +337,18 @@ export default function FillingInchargePage() {
         .select("*");
       if (reqErr) throw reqErr;
       if (reqData) setFillingRequests(reqData as FillingRequest[]);
+
+      const { data: trackerData, error: trackerError } = await supabase
+        .from("filling_batch_tracker_entries")
+        .select("id, party_id, product_id, party_name, product_name, batch_no, created_at")
+        .order("created_at", { ascending: false });
+      if (trackerError) {
+        setTrackedBatchEntriesError(trackerError.message);
+        console.error("Could not load tracked filling batch numbers:", trackerError.message);
+      } else {
+        setTrackedBatchEntries(trackerData ?? []);
+        setTrackedBatchEntriesError(null);
+      }
     } catch (error) {
       console.error("Could not refresh filling page data:", error);
     } finally {
@@ -339,6 +364,26 @@ export default function FillingInchargePage() {
     () => subscribeToProductChanges(() => void fetchLiveSupabaseData()),
     [fetchLiveSupabaseData]
   );
+
+  useEffect(() => {
+    const channel = supabase
+      .channel("filling-batch-tracker-updates")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "filling_batch_tracker_entries" },
+        () => void fetchLiveSupabaseData()
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "filling_requests" },
+        () => void fetchLiveSupabaseData()
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [fetchLiveSupabaseData]);
 
   useEffect(() => {
     const lookupSequence = ++packagingStockLookupSequence.current;
@@ -1827,6 +1872,70 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
         </div>
 
         <div className="bg-[#121827] border border-slate-800 p-4 sm:p-6 rounded-2xl shadow-xl space-y-4">
+          <div>
+            <h2 className="text-sm sm:text-md font-bold text-white">Tracked Batch Numbers</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              These stay Pending until the matching filling request is confirmed received by filling.
+            </p>
+          </div>
+          {trackedBatchEntriesError && (
+            <p role="alert" className="rounded-lg border border-rose-700/50 bg-rose-950/40 p-3 text-xs text-rose-300">
+              Tracked batch numbers could not be loaded: {trackedBatchEntriesError}
+            </p>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[620px] text-left text-xs text-slate-300">
+              <thead className="bg-[#0b0f19] text-slate-400 uppercase font-semibold">
+                <tr>
+                  <th className="p-3">Company</th>
+                  <th className="p-3">Product</th>
+                  <th className="p-3">Batch Number</th>
+                  <th className="p-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {trackedBatchEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="p-5 text-center text-slate-500">
+                      No batch numbers are waiting to be tracked.
+                    </td>
+                  </tr>
+                ) : (
+                  trackedBatchEntries.map((entry) => {
+                    const matchedRequest = fillingRequests.find(
+                      (request) =>
+                        request.party_id === entry.party_id &&
+                        request.product_id === entry.product_id &&
+                        request.batch_no?.trim().toLowerCase() === entry.batch_no.trim().toLowerCase()
+                    );
+                    const receivedByFilling =
+                      matchedRequest?.status === "RECEIVED_BY_FILLING_INCHARGE" ||
+                      matchedRequest?.status === "RECEIVED_AND_VERIFIED";
+
+                    return (
+                      <tr key={entry.id}>
+                        <td className="p-3 font-bold text-white">{entry.party_name}</td>
+                        <td className="p-3 text-emerald-300">{entry.product_name}</td>
+                        <td className="p-3 font-mono font-bold text-purple-300">{entry.batch_no}</td>
+                        <td className="p-3">
+                          <span className={`rounded-full border px-2 py-1 font-bold ${
+                            receivedByFilling
+                              ? "border-emerald-800 bg-emerald-950 text-emerald-300"
+                              : "border-amber-800 bg-amber-950 text-amber-300"
+                          }`}>
+                            {receivedByFilling ? "Done" : "Pending"}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bg-[#121827] border border-slate-800 p-4 sm:p-6 rounded-2xl shadow-xl space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <h2 className="text-sm sm:text-md font-bold text-white">Filling Requests Workflow & Verification Log</h2>
             <div className="flex gap-2 w-full sm:w-auto">
@@ -1851,9 +1960,10 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
                 onClick={() => {
                   exportPDF(
                     "Filling Incharge Material Requisition Log",
-                    ["Batch No", "Mfg/Exp", "Retail Price", "Party", "Product", "Components", "Pack Size", "Room", "Pcs", "Carton Number", "Pcs/Carton", "Total Cartons Required", "Master Cartons Warehouse"],
+                    ["Batch No", "Dispatch Tracking No", "Mfg/Exp", "Retail Price", "Party", "Product", "Components", "Pack Size", "Room", "Pcs", "Carton Number", "Pcs/Carton", "Total Cartons Required", "Master Cartons Warehouse"],
                     filteredRequestsList.map((f) => [
                       f.batch_no || f.req_code || "N/A",
+                      f.dispatch_tracking_no || "Pending warehouse dispatch",
                       `Mfg: ${f.mfg_date || "N/A"}\nExp: ${f.exp_date || "N/A"}`,
                       `Rs. ${f.retail_price || 0}`,
                       f.party_name,
@@ -1900,6 +2010,11 @@ const trimmedMasterCartonCount = String(masterCartonCount ?? "").trim();
                     <tr key={req.id} className="hover:bg-slate-800/50">
                       <td className="p-3 whitespace-nowrap">
                         <div className="font-mono text-purple-400 font-bold">{req.batch_no || req.req_code || "N/A"}</div>
+                        {req.dispatch_tracking_no && (
+                          <div className="mt-1 font-mono text-[10px] font-bold text-cyan-300">
+                            Dispatch ID: {req.dispatch_tracking_no}
+                          </div>
+                        )}
                         <div className="text-[10px] text-amber-300 font-bold mt-0.5">Rs. {req.retail_price || 0}</div>
                       </td>
                       <td className="p-3">

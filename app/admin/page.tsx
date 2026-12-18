@@ -1675,6 +1675,12 @@ export default function AdminPage() {
             Daily Task Tracker
           </Link>
           <Link
+            href="/admin/qc-tracker"
+            className="flex min-h-14 items-center rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3 text-sm font-semibold leading-snug text-cyan-900 transition hover:border-cyan-300 hover:bg-cyan-100"
+          >
+            Filling &amp; QC Tracker
+          </Link>
+          <Link
             href="/filling"
             className="flex min-h-14 items-center rounded-lg border border-purple-200 bg-purple-50 px-4 py-3 text-sm font-semibold leading-snug text-purple-900 transition hover:border-purple-300 hover:bg-purple-100"
           >
@@ -2321,7 +2327,14 @@ export default function AdminPage() {
                   <tbody className="divide-y divide-slate-800">
                     {filteredFillingLogs.map((req) => (
                       <tr key={req.id} className="hover:bg-slate-800/50">
-                        <td className="p-3 font-mono font-bold text-purple-400">{req.batch_no}</td>
+                        <td className="p-3 whitespace-nowrap">
+                          <div className="font-mono font-bold text-purple-400">{req.batch_no}</div>
+                          {req.dispatch_tracking_no && (
+                            <div className="mt-1 font-mono text-[10px] font-bold text-cyan-300">
+                              Dispatch ID: {req.dispatch_tracking_no}
+                            </div>
+                          )}
+                        </td>
                         <td className="p-3 font-bold">{req.party_name}</td>
                         <td className="p-3 text-emerald-400">{req.product_name}</td>
                         <td className="p-3 whitespace-nowrap font-mono font-bold text-cyan-300">
